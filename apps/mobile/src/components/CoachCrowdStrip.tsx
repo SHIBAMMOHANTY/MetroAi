@@ -42,11 +42,19 @@ export function CoachCrowdStrip({
 }) {
   const colors = useThemeColors();
   const metrics = useResponsiveLayout();
-  const carHeight = metrics.isCompactWidth ? 60 : 66;
+  const carHeight = compact ? 50 : metrics.isCompactWidth ? 58 : 66;
 
   return (
     <View
-      style={[styles.card, { borderColor: colors.border, backgroundColor: colors.chipSurface }]}
+      style={[
+        styles.card,
+        {
+          borderColor: colors.border,
+          backgroundColor: colors.chipSurface,
+          padding: compact ? spacing.sm : spacing.sm + 2,
+          gap: compact ? 5 : 7,
+        },
+      ]}
     >
       <View style={styles.headerRow}>
         <View style={styles.titleRow}>

@@ -494,7 +494,9 @@ export default function PlanJourneyScreen() {
                 </Text>
               </View>
             </View>
-            <Ionicons name="chevron-forward" size={18} color={colors.textSecondary} />
+            <View style={[styles.routeArrowPill, { backgroundColor: colors.accentSoft }]}>
+              <Ionicons name="chevron-forward" size={16} color={colors.accent} />
+            </View>
           </View>
 
           <View style={styles.routeHeroRow}>
@@ -536,6 +538,8 @@ export default function PlanJourneyScreen() {
             {metroLegs.map((leg, legIndex) => {
               const badge = getLineBadgeStyle(leg.lineId, leg.lineName, leg.lineColorHex);
               const legPf = resolveLegPlatformDisplay(leg, directoryQuery.data);
+              const compactLineName = badge.label.replace(/\s+Line$/i, '');
+              const compactPf = legPf.shortLabel.replace(' (Est.)', '');
               return (
                 <View key={leg.legId} style={styles.legFlowItem}>
                   {legIndex > 0 ? (
@@ -544,7 +548,7 @@ export default function PlanJourneyScreen() {
                   <View style={[styles.linePill, { backgroundColor: badge.bg }]}>
                     <View style={[styles.lineDot, { backgroundColor: badge.stripe }]} />
                     <Text style={[styles.linePillText, { color: badge.text }]}>
-                      {leg.stopCount} {badge.label} · {legPf.shortLabel}
+                      {leg.stopCount} {compactLineName} · {compactPf}
                     </Text>
                   </View>
                 </View>
@@ -1405,20 +1409,30 @@ const styles = StyleSheet.create({
     paddingBottom: spacing.md,
   },
   routeCardInner: {
-    padding: spacing.md,
-    gap: 8,
+    padding: spacing.sm + 4,
+    gap: 6,
   },
   routeTopRow: {
     flexDirection: 'row',
-    alignItems: 'center',
+    alignItems: 'flex-start',
     justifyContent: 'space-between',
     gap: spacing.sm,
   },
   routeBadgeGroup: {
+    flex: 1,
+    minWidth: 0,
     flexDirection: 'row',
     alignItems: 'center',
     flexWrap: 'wrap',
-    gap: 6,
+    gap: 5,
+  },
+  routeArrowPill: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
   },
   badgePill: {
     flexDirection: 'row',
