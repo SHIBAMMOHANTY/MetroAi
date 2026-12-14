@@ -4,7 +4,7 @@ import type { JourneyOptionDto, StationSummaryDto } from '@metroai/contracts';
 import type { GeoPoint } from '@metroai/domain';
 import { BlurTargetView } from 'expo-blur';
 import { LinearGradient } from 'expo-linear-gradient';
-import { useFocusEffect, useRouter } from 'expo-router';
+import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import React, { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
 import { useForm } from 'react-hook-form';
 import { BackHandler, FlatList, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
@@ -62,9 +62,11 @@ const FILTER_MODES: readonly {
 export default function PlanJourneyScreen() {
   const colors = useThemeColors();
   const router = useRouter();
+  const { focus: initialFocusParam } = useLocalSearchParams<{ focus?: string }>();
   const { t } = useTranslation();
   const metrics = useResponsiveLayout();
   const backdropRef = useRef<ComponentRef<typeof View> | null>(null);
+  const toInputRef = useRef<ComponentRef<typeof TextInput> | null>(null);
   const fullScreenFrame = {
     position: 'absolute' as const,
     top: 0,
@@ -315,6 +317,23 @@ export default function PlanJourneyScreen() {
   useFocusEffect(
     useCallback(() => {
       isOpeningDetailsRef.current = false;
+      if (initialFocusParam === 'to') {
+        const focusTimer = setTimeout(() => {
+          setActiveField('to');
+          toInputRef.current?.focus();
+        }, 120);
+        const backSub = BackHandler.addEventListener('hardwareBackPress', () => {
+          handleBackAndReset();
+          return true;
+        });
+        return () => {
+          clearTimeout(focusTimer);
+          backSub.remove();
+          if (!isOpeningDetailsRef.current) {
+            resetPlannerFields();
+          }
+        };
+      }
       const backSub = BackHandler.addEventListener('hardwareBackPress', () => {
         handleBackAndReset();
         return true;
@@ -325,7 +344,7 @@ export default function PlanJourneyScreen() {
           resetPlannerFields();
         }
       };
-    }, [handleBackAndReset, resetPlannerFields]),
+    }, [handleBackAndReset, initialFocusParam, resetPlannerFields]),
   );
 
   const handleSwap = (planImmediately = false) => {
@@ -687,6 +706,7 @@ export default function PlanJourneyScreen() {
 
               <View style={styles.fieldRow}>
                 <TextInput
+                  ref={toInputRef}
                   accessibilityLabel={t('planToPlaceholder')}
                   placeholder={t('planToPlaceholder')}
                   placeholderTextColor={colors.textSecondary}

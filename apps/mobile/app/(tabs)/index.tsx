@@ -4,7 +4,7 @@ import { BlurTargetView } from 'expo-blur';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useRouter } from 'expo-router';
 import React, { useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
-import { Alert, FlatList, Image, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { FlatList, Image, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import homeMetroHero from '../../assets/images/home-metro-hero.jpg';
 import promoTrophyBanner from '../../assets/images/promo-trophy-banner.jpg';
@@ -401,13 +401,7 @@ export default function HomeScreen() {
                     accessibilityRole="button"
                     accessibilityLabel="Voice assistant"
                     hitSlop={8}
-                    onPress={() =>
-                      Alert.alert(
-                        'Voice Search',
-                        'Hindi/English voice input requires a native microphone permission in a development build. Opening route planner now.',
-                        [{ text: 'OK', onPress: () => router.push('/(tabs)/plan') }],
-                      )
-                    }
+                    onPress={() => router.push('/(tabs)/plan?focus=to')}
                     style={[styles.micBtn, { backgroundColor: colors.accentSoft }]}
                   >
                     <Ionicons name="mic" size={16} color={colors.accent} />

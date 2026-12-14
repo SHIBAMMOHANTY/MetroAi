@@ -19,16 +19,20 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import Svg, { Circle, G, Line, Polygon, Polyline, Rect, Text as SvgText } from 'react-native-svg';
 import {
   buildIndoorShortestPathPlan,
+  computeLiveWalkTracking,
   getStepTextByLocale,
+  splitPolylineByProgress,
   type FloorplanStep,
   type IndoorGuideMode,
   type InterchangeGuideTarget,
+  type LatLngPoint,
 } from '../features/indoor/shortest-path-map';
 import {
   computeSlippyMapLayout,
   formatDistanceCompact,
   getLineBadgeStyle,
   haversineDistanceMeters,
+  shiftGeoCenterByPixels,
 } from '../features/journey/route-helpers';
 import { useStationSchedule } from '../features/stations/useStationSchedule';
 import { createDefaultApiClient } from '../services/api-client';
@@ -89,23 +93,43 @@ export function InterchangeArModal({
   const [autoVoiceWalk, setAutoVoiceWalk] = useState(true);
   const [headingDeg, setHeadingDeg] = useState<number | null>(null);
   const [gpsAccuracyMeters, setGpsAccuracyMeters] = useState<number | null>(null);
-  const [mapIs3D, setMapIs3D] = useState(true);
-  const [mapLayerStreet, setMapLayerStreet] = useState(false);
+  const [mapIs3D, setMapIs3D] = useState(false);
+  const [mapLayerStreet, setMapLayerStreet] = useState(true);
+  const [heroMapWidth, setHeroMapWidth] = useState(390);
+  const [liveZoom, setLiveZoom] = useState(17);
+  const [streetPanCenter, setStreetPanCenter] = useState<LatLngPoint | null>(null);
   const [mapPan, setMapPan] = useState({ x: 0, y: 0 });
   const [mapScale, setMapScale] = useState(1);
+  const [walkStartCoords, setWalkStartCoords] = useState<LatLngPoint | null>(null);
+  const [walkTrail, setWalkTrail] = useState<LatLngPoint[]>([]);
+  const lastOffRouteVoiceAtRef = useRef(0);
 
   const mapGestureRef = useRef({
+    layerStreet: true,
+    heroWidth: 390,
+    liveZoom: 17,
+    streetCenter: null as LatLngPoint | null,
     panX: 0,
     panY: 0,
     scale: 1,
     startPanX: 0,
     startPanY: 0,
+    startStreetCenter: null as LatLngPoint | null,
     startScale: 1,
     pinchStartDist: null as number | null,
+    pinchStartZoom: 17,
     startPageX: 0,
     startPageY: 0,
     lastTouches: 0,
   });
+  mapGestureRef.current.layerStreet = mapLayerStreet;
+  mapGestureRef.current.heroWidth = heroMapWidth;
+  mapGestureRef.current.liveZoom = liveZoom;
+  mapGestureRef.current.streetCenter =
+    streetPanCenter ??
+    (lastKnownCoords
+      ? { lat: lastKnownCoords.lat, lng: lastKnownCoords.lng }
+      : (target?.stationLocation ?? null));
   mapGestureRef.current.panX = mapPan.x;
   mapGestureRef.current.panY = mapPan.y;
   mapGestureRef.current.scale = mapScale;
@@ -122,6 +146,8 @@ export function InterchangeArModal({
           g.startPanX = g.panX;
           g.startPanY = g.panY;
           g.startScale = g.scale;
+          g.startStreetCenter = g.streetCenter;
+          g.pinchStartZoom = g.liveZoom;
           if (touches.length >= 2 && touches[0] && touches[1]) {
             g.pinchStartDist = Math.max(
               14,
@@ -146,20 +172,32 @@ export function InterchangeArModal({
             if (!g.pinchStartDist || g.lastTouches < 2) {
               g.pinchStartDist = Math.max(14, dist);
               g.startScale = g.scale;
+              g.pinchStartZoom = g.liveZoom;
               g.lastTouches = 2;
               return;
             }
-            const nextScale = Math.max(
-              0.85,
-              Math.min(2.4, g.startScale * (dist / g.pinchStartDist)),
-            );
-            setMapScale(nextScale);
+            if (g.layerStreet) {
+              const rawZoom = Math.max(
+                12,
+                Math.min(18, g.pinchStartZoom + Math.log2(dist / g.pinchStartDist)),
+              );
+              const nextIntZoom = Math.max(12, Math.min(18, Math.round(rawZoom)));
+              setLiveZoom(nextIntZoom);
+              setMapScale(Math.max(0.7, Math.min(1.5, Math.pow(2, rawZoom - nextIntZoom))));
+            } else {
+              const nextScale = Math.max(
+                0.85,
+                Math.min(2.4, g.startScale * (dist / g.pinchStartDist)),
+              );
+              setMapScale(nextScale);
+            }
             return;
           }
           if (touches.length === 1 && touches[0]) {
             if (g.lastTouches >= 2) {
               g.startPanX = g.panX;
               g.startPanY = g.panY;
+              g.startStreetCenter = g.streetCenter;
               g.startPageX = touches[0].pageX;
               g.startPageY = touches[0].pageY;
               g.pinchStartDist = null;
@@ -168,19 +206,31 @@ export function InterchangeArModal({
             }
             const dx = touches[0].pageX - g.startPageX;
             const dy = touches[0].pageY - g.startPageY;
-            setMapPan({
-              x: Math.max(-110, Math.min(110, g.startPanX + dx)),
-              y: Math.max(-75, Math.min(75, g.startPanY + dy)),
-            });
+            if (g.layerStreet && g.startStreetCenter) {
+              if (Math.abs(dx) > 2 || Math.abs(dy) > 2) {
+                setStreetPanCenter(shiftGeoCenterByPixels(g.startStreetCenter, dx, dy, g.liveZoom));
+              }
+            } else {
+              setMapPan({
+                x: Math.max(-110, Math.min(110, g.startPanX + dx)),
+                y: Math.max(-75, Math.min(75, g.startPanY + dy)),
+              });
+            }
           }
         },
         onPanResponderRelease: () => {
           mapGestureRef.current.pinchStartDist = null;
           mapGestureRef.current.lastTouches = 0;
+          if (mapGestureRef.current.layerStreet) {
+            setMapScale(1);
+          }
         },
         onPanResponderTerminate: () => {
           mapGestureRef.current.pinchStartDist = null;
           mapGestureRef.current.lastTouches = 0;
+          if (mapGestureRef.current.layerStreet) {
+            setMapScale(1);
+          }
         },
       }),
     [],
@@ -247,7 +297,7 @@ export function InterchangeArModal({
     indoorRouteQuery.data,
   ]);
 
-  // Reset modal state on open/target change
+  // Reset modal state & anchor walking start point on open/target change
   useEffect(() => {
     if (!visible) {
       stopVoiceGuidance();
@@ -257,11 +307,18 @@ export function InterchangeArModal({
     setGuideMode('transfer_or_exit');
     setActiveStepIdx(0);
     setAutoVoiceWalk(true);
+    setMapLayerStreet(true);
+    setMapIs3D(false);
+    setStreetPanCenter(null);
+    setLiveZoom(17);
     setMapPan({ x: 0, y: 0 });
     setMapScale(1);
+    const seed = lastKnownCoords ? { lat: lastKnownCoords.lat, lng: lastKnownCoords.lng } : null;
+    setWalkStartCoords(seed);
+    setWalkTrail(seed ? [seed] : []);
   }, [visible, target?.stationName, target?.stationId]);
 
-  // Track live GPS position continuously while the interchange shortest-path map is open
+  // High-frequency real GPS tracking while walking (records trail every ~2m to paint walked grey path)
   useEffect(() => {
     if (!visible) return;
     let active = true;
@@ -274,19 +331,28 @@ export function InterchangeArModal({
         watchSub = await Location.watchPositionAsync(
           {
             accuracy: Location.Accuracy.BestForNavigation,
-            timeInterval: 3_000,
-            distanceInterval: 5,
+            timeInterval: 1_500,
+            distanceInterval: 2,
           },
           (loc) => {
             if (!active) return;
+            const nextPt = { lat: loc.coords.latitude, lng: loc.coords.longitude };
             setGpsAccuracyMeters(
               loc.coords.accuracy !== null ? Math.round(loc.coords.accuracy) : null,
             );
             setLastKnownCoords({
-              lat: loc.coords.latitude,
-              lng: loc.coords.longitude,
+              lat: nextPt.lat,
+              lng: nextPt.lng,
               speedMps: loc.coords.speed ?? null,
               updatedAt: Date.now(),
+            });
+            setWalkStartCoords((prev) => prev ?? nextPt);
+            setWalkTrail((prev) => {
+              const last = prev[prev.length - 1];
+              if (last && haversineDistanceMeters(last, nextPt) < 2) {
+                return prev;
+              }
+              return [...prev.slice(-120), nextPt];
             });
           },
         );
@@ -371,6 +437,57 @@ export function InterchangeArModal({
     };
   }, [visible, plan, activeStepIdx, voiceEnabled, autoVoiceWalk, locale]);
 
+  const refreshManualGpsLock = useCallback(async () => {
+    const status = await expoPermissionAdapter.getForegroundLocationStatus();
+    if (status !== 'foreground_only' && status !== 'precise_granted') return;
+    const pos = await expoPermissionAdapter.getCurrentCoords();
+    if (pos) {
+      const nextPt = { lat: pos.lat, lng: pos.lng };
+      setLastKnownCoords({ lat: pos.lat, lng: pos.lng, speedMps: null, updatedAt: Date.now() });
+      setWalkStartCoords((prev) => prev ?? nextPt);
+      setWalkTrail((prev) => (prev.length === 0 ? [nextPt] : prev));
+    }
+  }, [setLastKnownCoords]);
+
+  const currentGeoPoint: LatLngPoint | null = useMemo(
+    () => (lastKnownCoords ? { lat: lastKnownCoords.lat, lng: lastKnownCoords.lng } : null),
+    [lastKnownCoords],
+  );
+
+  const validDestPoint: LatLngPoint | null = useMemo(
+    () =>
+      target?.stationLocation &&
+      (target.stationLocation.lat !== 0 || target.stationLocation.lng !== 0)
+        ? target.stationLocation
+        : null,
+    [target?.stationLocation],
+  );
+
+  const walkTracking = useMemo(
+    () =>
+      computeLiveWalkTracking({
+        startCoords: walkStartCoords,
+        currentCoords: currentGeoPoint,
+        destinationCoords: validDestPoint,
+        trailPoints: walkTrail,
+        nominalPlanMeters: plan?.totalDistanceMeters ?? 75,
+      }),
+    [walkStartCoords, currentGeoPoint, validDestPoint, walkTrail, plan?.totalDistanceMeters],
+  );
+
+  // Spoken alert (throttled to every 15s) when user walks off-route or wrong direction
+  useEffect(() => {
+    if (!visible || !voiceEnabled || walkTracking.status !== 'off_route') return;
+    const now = Date.now();
+    if (now - lastOffRouteVoiceAtRef.current < 15_000) return;
+    lastOffRouteVoiceAtRef.current = now;
+    const msg =
+      locale === 'hi'
+        ? `चेतावनी: आप सही रास्ते से ${walkTracking.crossTrackDeviationMeters} मीटर भटक गए हैं। नीली लाइन की तरफ वापस मुड़ें।`
+        : `Off route warning: you are ${walkTracking.crossTrackDeviationMeters} meters off path. Turn back toward the blue route.`;
+    speakGuidance(msg, locale, true);
+  }, [visible, voiceEnabled, walkTracking.status, walkTracking.crossTrackDeviationMeters, locale]);
+
   if (!target || !plan) return null;
 
   const activeColor = isInterchange ? toStyle.stripe : fromStyle.stripe;
@@ -378,9 +495,11 @@ export function InterchangeArModal({
   const currentLocalized = currentStep
     ? getStepTextByLocale(currentStep, locale)
     : { headline: '', voice: '' };
-  const polylinePoints = plan.nodes.map((n) => `${n.x},${n.y}`).join(' ');
-  const activeNodeIdx = Math.min(activeStepIdx, plan.nodes.length - 1);
-  const activeNode = plan.nodes[activeNodeIdx] ?? plan.nodes[0];
+  const splitCorridor = splitPolylineByProgress(plan.nodes, walkTracking.progressFraction);
+  const coveredCorridorPoints = splitCorridor.coveredPoints.map((n) => `${n.x},${n.y}`).join(' ');
+  const remainingCorridorPoints = splitCorridor.remainingPoints
+    .map((n) => `${n.x},${n.y}`)
+    .join(' ');
 
   const arrivalPlatformMeta =
     scheduleQuery.data?.platforms.find((p) => p.lineId === target.fromLineId) ??
@@ -405,54 +524,53 @@ export function InterchangeArModal({
     ? (target.toPlatformLabel ?? targetPlatformMeta?.platformLabel ?? 'PF 2 (Est.)')
     : 'Exit Gate';
   const toPlatformText =
-    isInterchange && !target.toPlatformLabel && rawToPlatformText === fromPlatformText
+    isInterchange && rawToPlatformText === fromPlatformText
       ? fromPlatformText === 'PF 1 (Est.)'
         ? 'PF 2 (Est.)'
         : 'PF 1 (Est.)'
       : rawToPlatformText;
   const nextBoardInMin = targetPlatformMeta?.upcomingMinutes[0] ?? null;
 
-  const scaleStepMeter = Math.max(15, Math.round(plan.totalDistanceMeters / 3));
+  const scaleStepMeter = Math.max(15, Math.round(walkTracking.totalRouteMeters / 3));
   const startNodePt = plan.nodes[0] ?? { x: 46, y: 42 };
   const endNodePt = plan.nodes[plan.nodes.length - 1] ?? { x: 266, y: 150 };
   const liftNodePt = plan.nodes[1] ?? { x: 145, y: 86 };
   const stairsNodePt = plan.nodes[2] ?? { x: 215, y: 120 };
 
-  const refreshManualGpsLock = useCallback(async () => {
-    const status = await expoPermissionAdapter.getForegroundLocationStatus();
-    if (status !== 'foreground_only' && status !== 'precise_granted') return;
-    const pos = await expoPermissionAdapter.getCurrentCoords();
-    if (pos) {
-      setLastKnownCoords({ lat: pos.lat, lng: pos.lng, speedMps: null, updatedAt: Date.now() });
-    }
-  }, [setLastKnownCoords]);
-
   const liveStationDistanceMeters =
-    lastKnownCoords &&
-    target.stationLocation &&
-    (target.stationLocation.lat !== 0 || target.stationLocation.lng !== 0)
-      ? Math.round(
-          haversineDistanceMeters(
-            { lat: lastKnownCoords.lat, lng: lastKnownCoords.lng },
-            target.stationLocation,
-          ),
-        )
+    currentGeoPoint && validDestPoint
+      ? Math.round(haversineDistanceMeters(currentGeoPoint, validDestPoint))
       : null;
 
-  const mapCenter = lastKnownCoords
-    ? { lat: lastKnownCoords.lat, lng: lastKnownCoords.lng }
-    : (target.stationLocation ?? null);
+  const streetPointsInput: (LatLngPoint | null)[] = [
+    walkStartCoords ?? currentGeoPoint,
+    currentGeoPoint,
+    validDestPoint,
+    ...walkTrail,
+  ];
+  const mapCenter = streetPanCenter ?? currentGeoPoint ?? validDestPoint ?? null;
   const interchangeSlippy = computeSlippyMapLayout({
-    points: [
-      lastKnownCoords ? { lat: lastKnownCoords.lat, lng: lastKnownCoords.lng } : null,
-      target.stationLocation ?? null,
-    ],
-    width: 320,
-    height: 192,
+    points: streetPointsInput,
+    width: heroMapWidth,
+    height: 256,
     dark: isDark,
     centerOverride: mapCenter,
-    fixedZoom: 16,
+    fixedZoom: liveZoom,
   });
+  const streetStartPt = interchangeSlippy.points[0] ?? null;
+  const streetYouPt = interchangeSlippy.points[1] ?? null;
+  const streetDestPt = interchangeSlippy.points[2] ?? null;
+  const streetTrailPts = interchangeSlippy.points
+    .slice(3)
+    .filter((pt): pt is { readonly x: number; readonly y: number } => pt !== null);
+  const walkedGeoPolyline =
+    streetStartPt && streetYouPt
+      ? [streetStartPt, ...streetTrailPts, streetYouPt].map((p) => `${p.x},${p.y}`).join(' ')
+      : '';
+  const remainingGeoPolyline =
+    streetYouPt && streetDestPt
+      ? `${streetYouPt.x},${streetYouPt.y} ${streetDestPt.x},${streetDestPt.y}`
+      : '';
 
   return (
     <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
@@ -577,6 +695,12 @@ export function InterchangeArModal({
           {viewMode === '2d' ? (
             <View
               style={[styles.heroMapContainer, { backgroundColor: isDark ? '#18181B' : '#E2E8F0' }]}
+              onLayout={(e) => {
+                const w = Math.round(e.nativeEvent.layout.width);
+                if (w > 120 && Math.abs(w - heroMapWidth) > 2) {
+                  setHeroMapWidth(w);
+                }
+              }}
             >
               <View
                 {...indoorPanResponder.panHandlers}
@@ -584,16 +708,19 @@ export function InterchangeArModal({
                   styles.heroMapCanvas,
                   {
                     transform: [
-                      { translateX: mapPan.x },
-                      { translateY: mapPan.y },
+                      { translateX: mapLayerStreet ? 0 : mapPan.x },
+                      { translateY: mapLayerStreet ? 0 : mapPan.y },
                       { scale: mapScale },
-                      ...(mapIs3D ? [{ perspective: 900 }, { rotateX: '10deg' }] : []),
+                      ...(mapIs3D && !mapLayerStreet
+                        ? [{ perspective: 900 }, { rotateX: '10deg' }]
+                        : []),
                     ],
                   },
                 ]}
               >
-                {mapLayerStreet
-                  ? interchangeSlippy.tiles.map((tile) => (
+                {mapLayerStreet ? (
+                  <>
+                    {interchangeSlippy.tiles.map((tile) => (
                       <Image
                         key={tile.key}
                         source={{ uri: tile.url }}
@@ -603,239 +730,356 @@ export function InterchangeArModal({
                           top: tile.top,
                           width: 256,
                           height: 256,
-                          opacity: 0.72,
                         }}
                         resizeMode="cover"
                       />
-                    ))
-                  : null}
+                    ))}
 
-                <Svg
-                  width="100%"
-                  height="100%"
-                  viewBox="0 0 320 205"
-                  style={StyleSheet.absoluteFill}
-                  pointerEvents="none"
-                >
-                  {/* 3D Architectural Concourse Floor & Colored Platform Track Zones */}
-                  {!mapLayerStreet ? (
-                    <>
-                      <Rect
-                        x="0"
-                        y="0"
-                        width="320"
-                        height="205"
-                        fill={isDark ? '#1E293B' : '#EAECEF'}
-                      />
-                      {/* Left Origin Line Platform Track Band */}
-                      <Polygon
-                        points="0,0 78,0 44,205 0,205"
-                        fill={fromStyle.stripe}
-                        fillOpacity={isDark ? 0.25 : 0.2}
-                      />
-                      <Line
-                        x1="28"
-                        y1="0"
-                        x2="6"
-                        y2="205"
-                        stroke="#FFFFFF"
-                        strokeOpacity={0.65}
-                        strokeWidth="3"
-                      />
-                      {/* Right Target Line Platform Track Band */}
-                      <Polygon
-                        points="262,0 320,0 320,205 224,205"
-                        fill={activeColor}
-                        fillOpacity={isDark ? 0.28 : 0.22}
-                      />
-                      <Line
-                        x1="286"
-                        y1="0"
-                        x2="256"
-                        y2="205"
-                        stroke="#FFFFFF"
-                        strokeOpacity={0.65}
-                        strokeWidth="3"
-                      />
-                      {/* Architectural Concourse Rooms / Escalator Wells */}
-                      <Polygon
-                        points="66,22 252,22 240,168 54,168"
-                        fill={isDark ? '#273549' : '#F8FAFC'}
-                        stroke={isDark ? '#475569' : '#CBD5E1'}
-                        strokeWidth="2"
-                      />
-                      <Rect
-                        x="95"
-                        y="64"
-                        width="58"
-                        height="42"
-                        rx="4"
-                        fill={isDark ? '#1E293B' : '#E2E8F0'}
-                      />
-                      <Rect
-                        x="170"
-                        y="82"
-                        width="52"
-                        height="38"
-                        rx="4"
-                        fill={isDark ? '#1E293B' : '#E2E8F0'}
-                      />
-                    </>
-                  ) : null}
+                    {/* REAL GPS STREET TRACKING: GREY WALKED TRAIL + ROYAL BLUE REST PATH */}
+                    <Svg
+                      width={heroMapWidth}
+                      height={256}
+                      viewBox={`0 0 ${heroMapWidth} 256`}
+                      style={StyleSheet.absoluteFill}
+                      pointerEvents="none"
+                    >
+                      {remainingGeoPolyline ? (
+                        <>
+                          <Polyline
+                            points={remainingGeoPolyline}
+                            fill="none"
+                            stroke="#FFFFFF"
+                            strokeWidth="10"
+                            strokeLinecap="round"
+                          />
+                          <Polyline
+                            points={remainingGeoPolyline}
+                            fill="none"
+                            stroke={walkTracking.status === 'off_route' ? '#EF4444' : '#2563EB'}
+                            strokeWidth="6"
+                            strokeLinecap="round"
+                          />
+                        </>
+                      ) : null}
 
-                  {/* Alternate longer corridor hint */}
-                  {plan.decoyEdges.map((edge, idx) => (
-                    <Line
-                      key={`decoy-${idx}`}
-                      x1={edge.x1}
-                      y1={edge.y1}
-                      x2={edge.x2}
-                      y2={edge.y2}
-                      stroke={isDark ? 'rgba(148,163,184,0.35)' : 'rgba(100,116,139,0.28)'}
-                      strokeWidth="3"
-                      strokeDasharray="5,5"
+                      {walkedGeoPolyline ? (
+                        <>
+                          <Polyline
+                            points={walkedGeoPolyline}
+                            fill="none"
+                            stroke="#FFFFFF"
+                            strokeWidth="10"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                          />
+                          <Polyline
+                            points={walkedGeoPolyline}
+                            fill="none"
+                            stroke="#94A3B8"
+                            strokeWidth="6"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                          />
+                        </>
+                      ) : null}
+
+                      {streetStartPt ? (
+                        <Circle
+                          cx={streetStartPt.x}
+                          cy={streetStartPt.y}
+                          r="6.5"
+                          fill="#64748B"
+                          stroke="#FFFFFF"
+                          strokeWidth="2.5"
+                        />
+                      ) : null}
+
+                      {streetDestPt ? (
+                        <>
+                          <Circle
+                            cx={streetDestPt.x}
+                            cy={streetDestPt.y}
+                            r="12"
+                            fill="#2563EB"
+                            fillOpacity={0.22}
+                          />
+                          <Circle
+                            cx={streetDestPt.x}
+                            cy={streetDestPt.y}
+                            r="7"
+                            fill="#FFFFFF"
+                            stroke="#2563EB"
+                            strokeWidth="3.2"
+                          />
+                        </>
+                      ) : null}
+
+                      {streetYouPt ? (
+                        <>
+                          <Circle
+                            cx={streetYouPt.x}
+                            cy={streetYouPt.y}
+                            r="18"
+                            fill={walkTracking.status === 'off_route' ? '#EF4444' : '#2563EB'}
+                            fillOpacity={0.24}
+                          />
+                          <Circle
+                            cx={streetYouPt.x}
+                            cy={streetYouPt.y}
+                            r="8"
+                            fill={walkTracking.status === 'off_route' ? '#DC2626' : '#2563EB'}
+                            stroke="#FFFFFF"
+                            strokeWidth="3"
+                          />
+                        </>
+                      ) : null}
+                    </Svg>
+                  </>
+                ) : (
+                  <Svg
+                    width="100%"
+                    height="100%"
+                    viewBox="0 0 320 205"
+                    style={StyleSheet.absoluteFill}
+                    pointerEvents="none"
+                  >
+                    {/* 3D Architectural Concourse Floor & Colored Platform Track Zones */}
+                    <Rect
+                      x="0"
+                      y="0"
+                      width="320"
+                      height="205"
+                      fill={isDark ? '#1E293B' : '#EAECEF'}
                     />
-                  ))}
+                    <Polygon
+                      points="0,0 78,0 44,205 0,205"
+                      fill={fromStyle.stripe}
+                      fillOpacity={isDark ? 0.25 : 0.2}
+                    />
+                    <Line
+                      x1="28"
+                      y1="0"
+                      x2="6"
+                      y2="205"
+                      stroke="#FFFFFF"
+                      strokeOpacity={0.65}
+                      strokeWidth="3"
+                    />
+                    <Polygon
+                      points="262,0 320,0 320,205 224,205"
+                      fill={activeColor}
+                      fillOpacity={isDark ? 0.28 : 0.22}
+                    />
+                    <Line
+                      x1="286"
+                      y1="0"
+                      x2="256"
+                      y2="205"
+                      stroke="#FFFFFF"
+                      strokeOpacity={0.65}
+                      strokeWidth="3"
+                    />
+                    <Polygon
+                      points="66,22 252,22 240,168 54,168"
+                      fill={isDark ? '#273549' : '#F8FAFC'}
+                      stroke={isDark ? '#475569' : '#CBD5E1'}
+                      strokeWidth="2"
+                    />
+                    <Rect
+                      x="95"
+                      y="64"
+                      width="58"
+                      height="42"
+                      rx="4"
+                      fill={isDark ? '#1E293B' : '#E2E8F0'}
+                    />
+                    <Rect
+                      x="170"
+                      y="82"
+                      width="52"
+                      height="38"
+                      rx="4"
+                      fill={isDark ? '#1E293B' : '#E2E8F0'}
+                    />
 
-                  {/* Outer crisp white halo + Glowing Royal-Blue Shortest Path */}
-                  <Polyline
-                    points={polylinePoints}
-                    fill="none"
-                    stroke="#FFFFFF"
-                    strokeWidth="12"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                  <Polyline
-                    points={polylinePoints}
-                    fill="none"
-                    stroke="#2563EB"
-                    strokeWidth="6.5"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
+                    {/* Alternate longer corridor hint */}
+                    {plan.decoyEdges.map((edge, idx) => (
+                      <Line
+                        key={`decoy-${idx}`}
+                        x1={edge.x1}
+                        y1={edge.y1}
+                        x2={edge.x2}
+                        y2={edge.y2}
+                        stroke={isDark ? 'rgba(148,163,184,0.35)' : 'rgba(100,116,139,0.28)'}
+                        strokeWidth="3"
+                        strokeDasharray="5,5"
+                      />
+                    ))}
 
-                  {/* White directional chevrons along corridor */}
-                  {plan.nodes.slice(0, -1).map((node, idx) => {
-                    const nextNode = plan.nodes[idx + 1];
-                    if (!nextNode) return null;
-                    const mx = Math.round((node.x + nextNode.x) / 2);
-                    const my = Math.round((node.y + nextNode.y) / 2);
-                    return (
+                    {/* Remaining Rest Corridor in Royal Blue + Walked Covered Corridor in Grey */}
+                    {remainingCorridorPoints ? (
+                      <>
+                        <Polyline
+                          points={remainingCorridorPoints}
+                          fill="none"
+                          stroke="#FFFFFF"
+                          strokeWidth="12"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                        <Polyline
+                          points={remainingCorridorPoints}
+                          fill="none"
+                          stroke="#2563EB"
+                          strokeWidth="6.5"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                      </>
+                    ) : null}
+
+                    {coveredCorridorPoints ? (
+                      <>
+                        <Polyline
+                          points={coveredCorridorPoints}
+                          fill="none"
+                          stroke="#FFFFFF"
+                          strokeWidth="12"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                        <Polyline
+                          points={coveredCorridorPoints}
+                          fill="none"
+                          stroke="#94A3B8"
+                          strokeWidth="6.5"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                      </>
+                    ) : null}
+
+                    {plan.nodes.slice(0, -1).map((node, idx) => {
+                      const nextNode = plan.nodes[idx + 1];
+                      if (!nextNode) return null;
+                      const mx = Math.round((node.x + nextNode.x) / 2);
+                      const my = Math.round((node.y + nextNode.y) / 2);
+                      return (
+                        <SvgText
+                          key={`chev-${node.id}`}
+                          x={mx}
+                          y={my + 3}
+                          fontSize="9.5"
+                          fontWeight="900"
+                          fill="#FFFFFF"
+                          textAnchor="middle"
+                        >
+                          »
+                        </SvgText>
+                      );
+                    })}
+
+                    <G>
+                      <Rect
+                        x={liftNodePt.x - 10}
+                        y={liftNodePt.y + 12}
+                        width="20"
+                        height="20"
+                        rx="5"
+                        fill="#334155"
+                        stroke="#FFFFFF"
+                        strokeWidth="1.4"
+                      />
                       <SvgText
-                        key={`chev-${node.id}`}
-                        x={mx}
-                        y={my + 3}
-                        fontSize="9.5"
-                        fontWeight="900"
+                        x={liftNodePt.x}
+                        y={liftNodePt.y + 25}
+                        fontSize="8.5"
+                        fontWeight="800"
                         fill="#FFFFFF"
                         textAnchor="middle"
                       >
-                        »
+                        ⇅
                       </SvgText>
-                    );
-                  })}
+                    </G>
+                    <G>
+                      <Rect
+                        x={stairsNodePt.x - 10}
+                        y={stairsNodePt.y + 10}
+                        width="20"
+                        height="20"
+                        rx="5"
+                        fill="#334155"
+                        stroke="#FFFFFF"
+                        strokeWidth="1.4"
+                      />
+                      <SvgText
+                        x={stairsNodePt.x}
+                        y={stairsNodePt.y + 23.5}
+                        fontSize="8"
+                        fontWeight="800"
+                        fill="#FFFFFF"
+                        textAnchor="middle"
+                      >
+                        Steps
+                      </SvgText>
+                    </G>
 
-                  {/* Architectural Lift & Stairs Facility Icons */}
-                  <G>
-                    <Rect
-                      x={liftNodePt.x - 10}
-                      y={liftNodePt.y + 12}
-                      width="20"
-                      height="20"
-                      rx="5"
-                      fill="#334155"
-                      stroke="#FFFFFF"
-                      strokeWidth="1.4"
-                    />
-                    <SvgText
-                      x={liftNodePt.x}
-                      y={liftNodePt.y + 25}
-                      fontSize="8.5"
-                      fontWeight="800"
-                      fill="#FFFFFF"
-                      textAnchor="middle"
-                    >
-                      ⇅
-                    </SvgText>
-                  </G>
-                  <G>
-                    <Rect
-                      x={stairsNodePt.x - 10}
-                      y={stairsNodePt.y + 10}
-                      width="20"
-                      height="20"
-                      rx="5"
-                      fill="#334155"
-                      stroke="#FFFFFF"
-                      strokeWidth="1.4"
-                    />
-                    <SvgText
-                      x={stairsNodePt.x}
-                      y={stairsNodePt.y + 23.5}
-                      fontSize="8"
-                      fontWeight="800"
-                      fill="#FFFFFF"
-                      textAnchor="middle"
-                    >
-                      Steps
-                    </SvgText>
-                  </G>
-
-                  {/* Start Node Ring + Active Location */}
-                  <Circle
-                    cx={startNodePt.x}
-                    cy={startNodePt.y}
-                    r="11"
-                    fill="#2563EB"
-                    fillOpacity={0.2}
-                  />
-                  <Circle
-                    cx={startNodePt.x}
-                    cy={startNodePt.y}
-                    r="6.5"
-                    fill="#2563EB"
-                    stroke="#FFFFFF"
-                    strokeWidth="2.5"
-                  />
-
-                  {/* Current active GPS/step ring */}
-                  {activeNode && activeNodeIdx > 0 && activeNodeIdx < plan.nodes.length - 1 ? (
                     <Circle
-                      cx={activeNode.x}
-                      cy={activeNode.y}
-                      r="8"
-                      fill="#16A34A"
+                      cx={startNodePt.x}
+                      cy={startNodePt.y}
+                      r="6.5"
+                      fill="#94A3B8"
                       stroke="#FFFFFF"
-                      strokeWidth="2.2"
+                      strokeWidth="2.5"
                     />
-                  ) : null}
+                    {splitCorridor.currentPoint ? (
+                      <Circle
+                        cx={splitCorridor.currentPoint.x}
+                        cy={splitCorridor.currentPoint.y}
+                        r="8.5"
+                        fill={walkTracking.status === 'off_route' ? '#EF4444' : '#2563EB'}
+                        stroke="#FFFFFF"
+                        strokeWidth="2.5"
+                      />
+                    ) : null}
+                    <Circle
+                      cx={endNodePt.x}
+                      cy={endNodePt.y}
+                      r="6.5"
+                      fill="#FFFFFF"
+                      stroke="#2563EB"
+                      strokeWidth="3.2"
+                    />
+                  </Svg>
+                )}
 
-                  {/* Destination Platform Ring */}
-                  <Circle
-                    cx={endNodePt.x}
-                    cy={endNodePt.y}
-                    r="11"
-                    fill="#2563EB"
-                    fillOpacity={0.22}
-                  />
-                  <Circle
-                    cx={endNodePt.x}
-                    cy={endNodePt.y}
-                    r="6.5"
-                    fill="#FFFFFF"
-                    stroke="#2563EB"
-                    strokeWidth="3.2"
-                  />
-                </Svg>
-
-                {/* FLOATING START & TO PLATFORM CALLOUT BADGES */}
+                {/* FLOATING LIVE WALK HUD + CALLOUT BADGES SAFELY INSET */}
                 <View style={styles.startCalloutWrap} pointerEvents="none">
-                  <View style={styles.startBadgeDark}>
-                    <Text style={styles.startBadgeText}>Start</Text>
+                  <View
+                    style={[
+                      styles.startBadgeDark,
+                      {
+                        backgroundColor:
+                          walkTracking.status === 'off_route'
+                            ? '#DC2626'
+                            : walkTracking.status === 'arrived'
+                              ? '#16A34A'
+                              : '#0F172A',
+                      },
+                    ]}
+                  >
+                    <Text style={styles.startBadgeText}>
+                      {walkTracking.status === 'off_route'
+                        ? 'Off Route'
+                        : walkTracking.status === 'arrived'
+                          ? 'Arrived'
+                          : 'Start'}
+                    </Text>
                   </View>
                   <View style={styles.startPfPill}>
-                    <Text style={styles.startPfText}>{fromPlatformText}</Text>
+                    <Text style={styles.startPfText}>
+                      {walkTracking.coveredMeters} m walked · {walkTracking.remainingMeters} m rest
+                    </Text>
                   </View>
                 </View>
 
@@ -855,11 +1099,11 @@ export function InterchangeArModal({
                 </View>
               </View>
 
-              {/* RIGHT FLOATING MAP TOOLS STACK: LAYERS, 3D/2D, NAVIGATE */}
+              {/* RIGHT FLOATING MAP TOOLS STACK: STREET MAP LAYER, 3D/2D, RE-CENTER */}
               <View style={styles.mapToolsStack}>
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel="Toggle street map layer"
+                  accessibilityLabel="Toggle live street map layer"
                   onPress={() => setMapLayerStreet((v) => !v)}
                   style={[
                     styles.mapToolBtn,
@@ -875,23 +1119,34 @@ export function InterchangeArModal({
                 <View style={styles.mapToolDivider} />
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel="Toggle 3D perspective"
-                  onPress={() => setMapIs3D((v) => !v)}
-                  style={[styles.mapToolBtn, mapIs3D ? { backgroundColor: '#EFF6FF' } : undefined]}
+                  accessibilityLabel="Toggle 3D indoor view"
+                  onPress={() => {
+                    setMapLayerStreet(false);
+                    setMapIs3D((v) => !v);
+                  }}
+                  style={[
+                    styles.mapToolBtn,
+                    mapIs3D && !mapLayerStreet ? { backgroundColor: '#EFF6FF' } : undefined,
+                  ]}
                 >
-                  <Text style={[styles.mapTool3DText, { color: mapIs3D ? '#2563EB' : '#0F172A' }]}>
+                  <Text
+                    style={[
+                      styles.mapTool3DText,
+                      { color: mapIs3D && !mapLayerStreet ? '#2563EB' : '#0F172A' },
+                    ]}
+                  >
                     {mapIs3D ? '3D' : '2D'}
                   </Text>
                 </Pressable>
                 <View style={styles.mapToolDivider} />
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel="Re-center indoor map"
+                  accessibilityLabel="Overview or re-center route"
                   onPress={() => {
+                    setStreetPanCenter(null);
+                    setLiveZoom((z) => (z >= 17 ? 14 : 17));
                     setMapPan({ x: 0, y: 0 });
                     setMapScale(1);
-                    setActiveStepIdx(0);
-                    speakCurrentStep(plan.steps[0]);
                   }}
                   style={styles.mapToolBtn}
                 >
@@ -899,12 +1154,14 @@ export function InterchangeArModal({
                 </Pressable>
               </View>
 
-              {/* BOTTOM-LEFT GPS TARGET + DISTANCE SCALE BAR (0  25  50  75m) */}
+              {/* BOTTOM-LEFT GPS TARGET + DISTANCE SCALE BAR */}
               <View style={styles.mapBottomLeftDock} pointerEvents="box-none">
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel="Refresh live station GPS"
+                  accessibilityLabel="Center on my current GPS"
                   onPress={() => {
+                    setStreetPanCenter(null);
+                    setLiveZoom(17);
                     setMapPan({ x: 0, y: 0 });
                     setMapScale(1);
                     void refreshManualGpsLock();
@@ -919,7 +1176,7 @@ export function InterchangeArModal({
                     <Text style={styles.scaleText}>0</Text>
                     <Text style={styles.scaleText}>{scaleStepMeter}</Text>
                     <Text style={styles.scaleText}>{scaleStepMeter * 2}</Text>
-                    <Text style={styles.scaleText}>{plan.totalDistanceMeters} m</Text>
+                    <Text style={styles.scaleText}>{walkTracking.totalRouteMeters} m</Text>
                   </View>
                   <View style={styles.scaleLine}>
                     <View style={styles.scaleTick} />
@@ -1062,6 +1319,78 @@ export function InterchangeArModal({
                     {nextBoardInMin !== null ? ` · ~${nextBoardInMin}m` : ''}
                   </Text>
                 </View>
+              </View>
+            </View>
+
+            {/* LIVE COVERED (GREY) VS REST (BLUE) + RIGHT DIRECTION TRACKER */}
+            <View
+              style={[
+                styles.walkTrackerCard,
+                {
+                  backgroundColor:
+                    walkTracking.status === 'off_route'
+                      ? isDark
+                        ? '#450A0A'
+                        : '#FEF2F2'
+                      : colors.chipSurface,
+                  borderColor:
+                    walkTracking.status === 'off_route'
+                      ? '#EF4444'
+                      : walkTracking.status === 'arrived'
+                        ? '#16A34A'
+                        : colors.border,
+                },
+              ]}
+            >
+              <View style={styles.walkTrackerTopRow}>
+                <View style={styles.walkDirectionLeft}>
+                  <View
+                    style={[
+                      styles.walkStatusDot,
+                      {
+                        backgroundColor:
+                          walkTracking.status === 'off_route'
+                            ? '#EF4444'
+                            : walkTracking.status === 'drifting'
+                              ? '#F59E0B'
+                              : '#16A34A',
+                      },
+                    ]}
+                  />
+                  <Text style={[styles.walkStatusTitle, { color: colors.textPrimary }]}>
+                    {walkTracking.statusLabel}
+                  </Text>
+                </View>
+                {walkTracking.targetBearingDeg !== null ? (
+                  <Text style={[styles.walkBearingText, { color: colors.textSecondary }]}>
+                    {walkTracking.targetBearingDeg}°
+                  </Text>
+                ) : null}
+              </View>
+
+              {/* Split grey covered vs blue remaining bar */}
+              <View style={styles.splitProgressTrack}>
+                <View
+                  style={[
+                    styles.splitProgressGrey,
+                    { flex: Math.max(0.02, walkTracking.progressFraction) },
+                  ]}
+                />
+                <View
+                  style={[
+                    styles.splitProgressBlue,
+                    { flex: Math.max(0.02, 1 - walkTracking.progressFraction) },
+                  ]}
+                />
+              </View>
+
+              <View style={styles.walkMetricsRow}>
+                <Text style={[styles.walkMetricGrey, { color: colors.textSecondary }]}>
+                  ● Covered {walkTracking.coveredMeters} m (Grey)
+                </Text>
+                <Text style={styles.walkMetricBlue}>
+                  ● Rest {walkTracking.remainingMeters} m (Blue)
+                </Text>
               </View>
             </View>
 
@@ -1273,6 +1602,12 @@ export function InterchangeArModal({
               setAutoVoiceWalk(true);
               if (!voiceEnabled) onToggleVoice();
               setActiveStepIdx(0);
+              if (currentGeoPoint) {
+                setWalkStartCoords(currentGeoPoint);
+                setWalkTrail([currentGeoPoint]);
+              }
+              setStreetPanCenter(null);
+              setLiveZoom(17);
               speakGuidance(
                 plan.steps[0] ? getStepTextByLocale(plan.steps[0], locale).voice : '',
                 locale,
@@ -1371,13 +1706,13 @@ const styles = StyleSheet.create({
   },
   startCalloutWrap: {
     position: 'absolute',
-    top: 16,
-    left: 24,
+    top: 12,
+    left: 14,
     alignItems: 'flex-start',
     gap: 4,
+    zIndex: 15,
   },
   startBadgeDark: {
-    backgroundColor: '#0F172A',
     paddingHorizontal: 10,
     paddingVertical: 4,
     borderRadius: 10,
@@ -1402,14 +1737,15 @@ const styles = StyleSheet.create({
   },
   toCalloutCard: {
     position: 'absolute',
-    right: 16,
-    bottom: 28,
+    right: 14,
+    bottom: 34,
     backgroundColor: 'rgba(15,23,42,0.92)',
     borderRadius: 12,
     paddingHorizontal: 10,
     paddingVertical: 7,
     gap: 2,
     minWidth: 102,
+    zIndex: 15,
   },
   toCalloutKicker: {
     color: '#CBD5E1',
@@ -1703,6 +2039,70 @@ const styles = StyleSheet.create({
     fontSize: 13.5,
     fontWeight: '800',
     marginTop: 1,
+  },
+  walkTrackerCard: {
+    borderWidth: 1,
+    borderRadius: 14,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    gap: 7,
+  },
+  walkTrackerTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  walkDirectionLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    flex: 1,
+    minWidth: 0,
+  },
+  walkStatusDot: {
+    width: 9,
+    height: 9,
+    borderRadius: 5,
+  },
+  walkStatusTitle: {
+    fontSize: 12.5,
+    fontWeight: '800',
+    flex: 1,
+  },
+  walkBearingText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+  },
+  splitProgressTrack: {
+    flexDirection: 'row',
+    height: 6,
+    borderRadius: 3,
+    overflow: 'hidden',
+    backgroundColor: '#E2E8F0',
+  },
+  splitProgressGrey: {
+    backgroundColor: '#94A3B8',
+    height: '100%',
+  },
+  splitProgressBlue: {
+    backgroundColor: '#2563EB',
+    height: '100%',
+  },
+  walkMetricsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  walkMetricGrey: {
+    fontSize: 11.5,
+    fontWeight: '700',
+  },
+  walkMetricBlue: {
+    color: '#2563EB',
+    fontSize: 11.5,
+    fontWeight: '800',
   },
   gpsBarPill: {
     flexDirection: 'row',

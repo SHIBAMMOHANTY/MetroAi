@@ -3,6 +3,10 @@ import { classifyUsAqi } from '@metroai/domain';
 import { describe, expect, it, vi } from 'vitest';
 import { getAqiBadgeColors } from '../src/features/air-quality/useCityAirQuality';
 import {
+  computeLiveWalkTracking,
+  splitPolylineByProgress,
+} from '../src/features/indoor/shortest-path-map';
+import {
   computeCommuterProgress,
   computeRouteStopStatuses,
   computeSlippyMapLayout,
@@ -1329,5 +1333,59 @@ describe('mobile services and state', () => {
     const panned = shiftGeoCenterByPixels({ lat: 28.6045, lng: 77.081 }, 60, -40, 14);
     expect(panned.lng).toBeLessThan(77.081);
     expect(panned.lat).toBeLessThan(28.6045);
+  });
+
+  it('tracks live walking covered vs remaining meters, off-route deviation, and grey/blue polyline split', () => {
+    const start = { lat: 28.604, lng: 77.081 };
+    const dest = { lat: 28.6049, lng: 77.081 }; // ~100m due north
+    const mid = { lat: 28.60445, lng: 77.081 }; // ~50m walked on track
+
+    const onTrack = computeLiveWalkTracking({
+      startCoords: start,
+      currentCoords: mid,
+      destinationCoords: dest,
+      trailPoints: [start, mid],
+      nominalPlanMeters: 100,
+    });
+    expect(onTrack.status).toBe('on_track');
+    expect(onTrack.coveredMeters).toBeGreaterThan(35);
+    expect(onTrack.remainingMeters).toBeGreaterThan(35);
+    expect(onTrack.remainingMeters).toBeLessThan(65);
+    expect(onTrack.progressFraction).toBeGreaterThan(0.35);
+
+    const offRoute = computeLiveWalkTracking({
+      startCoords: start,
+      currentCoords: { lat: 28.6036, lng: 77.081 }, // walked ~44m backwards (wrong direction)
+      destinationCoords: dest,
+      trailPoints: [start],
+      nominalPlanMeters: 100,
+    });
+    expect(offRoute.status).toBe('off_route');
+
+    const arrived = computeLiveWalkTracking({
+      startCoords: start,
+      currentCoords: dest,
+      destinationCoords: dest,
+      trailPoints: [start, mid, dest],
+      nominalPlanMeters: 100,
+    });
+    expect(arrived.status).toBe('arrived');
+
+    const split = splitPolylineByProgress(
+      [
+        { x: 0, y: 0 },
+        { x: 100, y: 0 },
+      ],
+      0.4,
+    );
+    expect(split.currentPoint).toEqual({ x: 40, y: 0 });
+    expect(split.coveredPoints).toEqual([
+      { x: 0, y: 0 },
+      { x: 40, y: 0 },
+    ]);
+    expect(split.remainingPoints).toEqual([
+      { x: 40, y: 0 },
+      { x: 100, y: 0 },
+    ]);
   });
 });

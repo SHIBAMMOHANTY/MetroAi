@@ -402,3 +402,249 @@ export function getStepTextByLocale(
   }
   return { headline: step.headlineEn, voice: step.voiceEn };
 }
+
+export interface LatLngPoint {
+  readonly lat: number;
+  readonly lng: number;
+}
+
+export type LiveWalkDirectionStatus =
+  'waiting_gps' | 'on_track' | 'drifting' | 'off_route' | 'arrived';
+
+export interface LiveWalkTrackingState {
+  readonly status: LiveWalkDirectionStatus;
+  readonly totalRouteMeters: number;
+  readonly coveredMeters: number;
+  readonly remainingMeters: number;
+  readonly progressFraction: number;
+  readonly crossTrackDeviationMeters: number;
+  readonly trailWalkedMeters: number;
+  readonly targetBearingDeg: number | null;
+  readonly statusLabel: string;
+}
+
+function geoDistanceMetersLocal(a: LatLngPoint, b: LatLngPoint): number {
+  const R = 6371000;
+  const dLat = ((b.lat - a.lat) * Math.PI) / 180;
+  const dLng = ((b.lng - a.lng) * Math.PI) / 180;
+  const lat1 = (a.lat * Math.PI) / 180;
+  const lat2 = (b.lat * Math.PI) / 180;
+  const sinDLat = Math.sin(dLat / 2);
+  const sinDLng = Math.sin(dLng / 2);
+  const h = sinDLat * sinDLat + Math.cos(lat1) * Math.cos(lat2) * sinDLng * sinDLng;
+  return 2 * R * Math.atan2(Math.sqrt(h), Math.sqrt(Math.max(0, 1 - h)));
+}
+
+function geoBearingDegreesLocal(from: LatLngPoint, to: LatLngPoint): number {
+  const lat1 = (from.lat * Math.PI) / 180;
+  const lat2 = (to.lat * Math.PI) / 180;
+  const dLng = ((to.lng - from.lng) * Math.PI) / 180;
+  const y = Math.sin(dLng) * Math.cos(lat2);
+  const x = Math.cos(lat1) * Math.sin(lat2) - Math.sin(lat1) * Math.cos(lat2) * Math.cos(dLng);
+  return (Math.round((Math.atan2(y, x) * 180) / Math.PI) + 360) % 360;
+}
+
+/**
+ * Evaluates live pedestrian progress along a street or station route:
+ * returns covered meters (rendered grey), remaining rest distance (rendered blue),
+ * perpendicular cross-track deviation, and On-Track vs Off-Route guidance status.
+ */
+export function computeLiveWalkTracking(params: {
+  readonly startCoords: LatLngPoint | null;
+  readonly currentCoords: LatLngPoint | null;
+  readonly destinationCoords: LatLngPoint | null;
+  readonly trailPoints: readonly LatLngPoint[];
+  readonly nominalPlanMeters: number;
+}): LiveWalkTrackingState {
+  const { startCoords, currentCoords, destinationCoords, trailPoints, nominalPlanMeters } = params;
+
+  let trailWalkedMeters = 0;
+  for (let i = 1; i < trailPoints.length; i++) {
+    const prev = trailPoints[i - 1];
+    const curr = trailPoints[i];
+    if (prev && curr) {
+      trailWalkedMeters += geoDistanceMetersLocal(prev, curr);
+    }
+  }
+  const roundedTrail = Math.round(trailWalkedMeters);
+
+  if (!currentCoords) {
+    return {
+      status: 'waiting_gps',
+      totalRouteMeters: nominalPlanMeters,
+      coveredMeters: 0,
+      remainingMeters: nominalPlanMeters,
+      progressFraction: 0,
+      crossTrackDeviationMeters: 0,
+      trailWalkedMeters: 0,
+      targetBearingDeg: null,
+      statusLabel: 'Locking live GPS...',
+    };
+  }
+
+  const origin = startCoords ?? currentCoords;
+  if (!destinationCoords) {
+    const covered = Math.min(nominalPlanMeters, roundedTrail);
+    const remaining = Math.max(0, nominalPlanMeters - covered);
+    const progress = nominalPlanMeters > 0 ? Math.min(1, covered / nominalPlanMeters) : 0;
+    return {
+      status: remaining <= 8 ? 'arrived' : 'on_track',
+      totalRouteMeters: nominalPlanMeters,
+      coveredMeters: covered,
+      remainingMeters: remaining,
+      progressFraction: progress,
+      crossTrackDeviationMeters: 0,
+      trailWalkedMeters: roundedTrail,
+      targetBearingDeg: null,
+      statusLabel:
+        remaining <= 8
+          ? 'Arrived at platform'
+          : `On Track · ${covered} m covered · ${remaining} m left`,
+    };
+  }
+
+  const startDist = geoDistanceMetersLocal(origin, destinationCoords);
+  const currentDist = geoDistanceMetersLocal(currentCoords, destinationCoords);
+  const totalRouteMeters = Math.max(
+    1,
+    Math.round(startDist > 120 ? startDist : Math.max(nominalPlanMeters, startDist)),
+  );
+
+  // Local tangent-plane projection (East, North in meters) relative to origin
+  const cosLat = Math.cos((origin.lat * Math.PI) / 180);
+  const px = (currentCoords.lng - origin.lng) * 111320 * cosLat;
+  const py = (currentCoords.lat - origin.lat) * 110540;
+  const bx = (destinationCoords.lng - origin.lng) * 111320 * cosLat;
+  const by = (destinationCoords.lat - origin.lat) * 110540;
+  const segLen = Math.hypot(bx, by);
+  const t = segLen > 1 ? (px * bx + py * by) / (segLen * segLen) : 0;
+
+  let crossTrack = 0;
+  if (segLen > 1) {
+    if (t < 0) {
+      crossTrack = Math.hypot(px, py);
+    } else if (t > 1) {
+      crossTrack = Math.hypot(px - bx, py - by);
+    } else {
+      crossTrack = Math.abs(px * by - py * bx) / segLen;
+    }
+  }
+  const roundedCrossTrack = Math.round(crossTrack);
+  const targetBearingDeg =
+    currentDist > 3 ? geoBearingDegreesLocal(currentCoords, destinationCoords) : null;
+
+  const progressByDistance =
+    startDist > 1 ? Math.max(0, Math.min(1, (startDist - currentDist) / startDist)) : 0;
+  const remainingMeters =
+    startDist > 120
+      ? Math.round(currentDist)
+      : Math.max(0, Math.round(totalRouteMeters * (1 - progressByDistance)));
+  const coveredMeters = Math.max(
+    0,
+    startDist > 120
+      ? Math.max(roundedTrail, Math.round(startDist - currentDist))
+      : Math.round(totalRouteMeters - remainingMeters),
+  );
+  const progressFraction =
+    totalRouteMeters > 0 ? Math.max(0, Math.min(1, coveredMeters / totalRouteMeters)) : 0;
+
+  // Detect wrong direction / off-route: moved >= 16m further away OR strayed > 32m off corridor
+  const movedAwayMeters = Math.round(currentDist - startDist);
+  let status: LiveWalkDirectionStatus = 'on_track';
+  let statusLabel = `On Track · ${coveredMeters} m walked · ${remainingMeters} m rest`;
+
+  if (remainingMeters <= 15) {
+    status = 'arrived';
+    statusLabel = 'Arrived at destination';
+  } else if (roundedCrossTrack > 32 || movedAwayMeters >= 18 || t < -0.15) {
+    status = 'off_route';
+    statusLabel =
+      movedAwayMeters >= 18
+        ? `Wrong direction (+${movedAwayMeters} m away) · Turn back`
+        : `Off route by ${roundedCrossTrack} m · Rejoin blue path`;
+  } else if (roundedCrossTrack > 18 || movedAwayMeters >= 8) {
+    status = 'drifting';
+    statusLabel = `Slight drift (${roundedCrossTrack} m) · Bear toward blue line`;
+  }
+
+  return {
+    status,
+    totalRouteMeters,
+    coveredMeters,
+    remainingMeters,
+    progressFraction,
+    crossTrackDeviationMeters: roundedCrossTrack,
+    trailWalkedMeters: roundedTrail,
+    targetBearingDeg,
+    statusLabel,
+  };
+}
+
+export interface PolylinePoint2D {
+  readonly x: number;
+  readonly y: number;
+}
+
+/**
+ * Splits a 2D polyline at `progressFraction` (0..1) so the walked portion renders grey
+ * and the remaining portion ahead renders royal blue.
+ */
+export function splitPolylineByProgress(
+  points: readonly PolylinePoint2D[],
+  progressFraction: number,
+): {
+  readonly coveredPoints: readonly PolylinePoint2D[];
+  readonly remainingPoints: readonly PolylinePoint2D[];
+  readonly currentPoint: PolylinePoint2D | null;
+} {
+  if (points.length === 0) {
+    return { coveredPoints: [], remainingPoints: [], currentPoint: null };
+  }
+  const first = points[0];
+  if (!first || points.length === 1) {
+    return { coveredPoints: points, remainingPoints: points, currentPoint: first ?? null };
+  }
+
+  const clamped = Math.max(0, Math.min(1, progressFraction));
+  const segLengths: number[] = [];
+  let totalLen = 0;
+  for (let i = 1; i < points.length; i++) {
+    const a = points[i - 1];
+    const b = points[i];
+    const d = a && b ? Math.hypot(b.x - a.x, b.y - a.y) : 0;
+    segLengths.push(d);
+    totalLen += d;
+  }
+
+  if (clamped <= 0 || totalLen <= 0) {
+    return { coveredPoints: [], remainingPoints: points, currentPoint: first };
+  }
+  const last = points[points.length - 1] ?? first;
+  if (clamped >= 1) {
+    return { coveredPoints: points, remainingPoints: [], currentPoint: last };
+  }
+
+  const targetDist = clamped * totalLen;
+  let acc = 0;
+  const coveredPoints: PolylinePoint2D[] = [first];
+  for (let i = 0; i < segLengths.length; i++) {
+    const segLen = segLengths[i] ?? 0;
+    const a = points[i];
+    const b = points[i + 1];
+    if (!a || !b) continue;
+    if (acc + segLen >= targetDist) {
+      const localT = segLen > 0 ? (targetDist - acc) / segLen : 0;
+      const splitPt = {
+        x: Math.round((a.x + (b.x - a.x) * localT) * 10) / 10,
+        y: Math.round((a.y + (b.y - a.y) * localT) * 10) / 10,
+      };
+      coveredPoints.push(splitPt);
+      const remainingPoints: PolylinePoint2D[] = [splitPt, ...points.slice(i + 1)];
+      return { coveredPoints, remainingPoints, currentPoint: splitPt };
+    }
+    acc += segLen;
+    coveredPoints.push(b);
+  }
+
+  return { coveredPoints: points, remainingPoints: [], currentPoint: last };
+}
