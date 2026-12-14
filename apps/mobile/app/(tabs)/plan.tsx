@@ -22,6 +22,7 @@ import {
   formatStationSlugName,
   getLineBadgeStyle,
   getRouteTotalStops,
+  resolveLegPlatformDisplay,
   sortJourneyOptions,
   type RouteFilterMode,
 } from '../../src/features/journey/route-helpers';
@@ -534,18 +535,19 @@ export default function PlanJourneyScreen() {
           <View style={styles.linesRow}>
             {metroLegs.map((leg, legIndex) => {
               const badge = getLineBadgeStyle(leg.lineId, leg.lineName, leg.lineColorHex);
+              const legPf = resolveLegPlatformDisplay(leg, directoryQuery.data);
               return (
-                <React.Fragment key={leg.legId}>
+                <View key={leg.legId} style={styles.legFlowItem}>
                   {legIndex > 0 ? (
-                    <Text style={[typography.caption, { color: colors.textSecondary }]}>→</Text>
+                    <Ionicons name="arrow-forward" size={13} color={colors.textSecondary} />
                   ) : null}
                   <View style={[styles.linePill, { backgroundColor: badge.bg }]}>
                     <View style={[styles.lineDot, { backgroundColor: badge.stripe }]} />
                     <Text style={[styles.linePillText, { color: badge.text }]}>
-                      {leg.stopCount} {badge.label}
+                      {leg.stopCount} {badge.label} · {legPf.shortLabel}
                     </Text>
                   </View>
-                </React.Fragment>
+                </View>
               );
             })}
           </View>
@@ -1457,6 +1459,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     flexWrap: 'wrap',
     gap: 6,
+  },
+  legFlowItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
   },
   linePill: {
     paddingHorizontal: 10,

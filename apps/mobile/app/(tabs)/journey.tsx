@@ -26,8 +26,10 @@ import {
   formatSpeedKmh,
   getLineBadgeStyle,
   matchLiveJourneyProgress,
+  resolveLegPlatformDisplay,
 } from '../../src/features/journey/route-helpers';
 import { useNearbyStations } from '../../src/features/nearby/useNearbyStations';
+import { useCityDirectory } from '../../src/features/stations/useCityStations';
 import { useResponsiveLayout } from '../../src/hooks/useResponsiveLayout';
 import { useTranslation } from '../../src/hooks/useTranslation';
 import { expoPermissionAdapter } from '../../src/services/permissions-adapter';
@@ -202,6 +204,7 @@ export default function ActiveJourneyScreen() {
     lng: liveCoords?.lng ?? null,
     stepFreeOnly: requireStepFree,
   });
+  const directoryQuery = useCityDirectory(cityCode, Boolean(activeJourneyOption));
 
   const liveMatch = useMemo(() => {
     if (!activeJourneyOption) return null;
@@ -270,7 +273,7 @@ export default function ActiveJourneyScreen() {
       fromLineId: stop.lineId,
       fromLineName: stop.lineName,
       fromLineColorHex: stop.lineColorHex,
-      fromPlatformLabel: activeLeg?.platformAssignment.value ?? null,
+      fromPlatformLabel: resolveLegPlatformDisplay(activeLeg, directoryQuery.data).shortLabel,
       toLineId: stop.transferToLineId,
       toLineName: stop.transferToLineName,
       toLineColorHex: stop.transferToLineColorHex,
@@ -531,9 +534,7 @@ export default function ActiveJourneyScreen() {
                   <Text
                     style={[typography.caption, { color: colors.textPrimary, fontWeight: '700' }]}
                   >
-                    {activeLeg?.platformAssignment.value
-                      ? `PF ${activeLeg.platformAssignment.value}`
-                      : 'PF: Pending feed'}
+                    {resolveLegPlatformDisplay(activeLeg, directoryQuery.data).shortLabel}
                   </Text>
                 </View>
 

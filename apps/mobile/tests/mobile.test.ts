@@ -14,6 +14,7 @@ import {
   getRouteTotalStops,
   matchLiveJourneyProgress,
   projectGeoPointsToViewport,
+  resolveLegPlatformDisplay,
   sortJourneyOptions,
 } from '../src/features/journey/route-helpers';
 import {
@@ -1227,5 +1228,65 @@ describe('mobile services and state', () => {
     }
     expect(p0.x).toBeLessThan(p1.x);
     expect(p0.y).toBeGreaterThan(p1.y);
+  });
+
+  it('parses 12:14 AM midnight close cleanly and resolves directional platform numbers', () => {
+    // 02:19 AM IST (20:49 UTC prev day) with GTFS 12:14 AM midnight close -> 6:00 AM - 12:14 AM, starts in 3h 41m
+    const status = evaluateMetroServiceStatus({
+      firstTrainTime: '06:00 AM',
+      lastTrainTime: '12:14 AM',
+      now: new Date('2026-12-14T20:49:00.000Z'),
+      timeZone: 'Asia/Kolkata',
+    });
+    expect(status.state).toBe('closed');
+    expect(status.lastTrain12h).toBe('12:14 AM');
+    expect(status.countdownLabel).toBe('Starts in 3h 41m');
+
+    const pf = resolveLegPlatformDisplay(
+      {
+        legId: 'leg-1',
+        mode: 'metro',
+        lineId: 'delhi-ncr:magenta',
+        fromStationId: 'delhi-ncr:dashrath-puri',
+        fromStationName: 'Dashrath Puri',
+        toStationId: 'delhi-ncr:janakpuri-west',
+        toStationName: 'Janakpuri West',
+        stopCount: 2,
+        estimatedMinutes: 6,
+        platformAssignment: {
+          value: null,
+          provenance: {
+            confidence: 'unavailable',
+            source: 'static_schedule',
+            sourceId: 'fixture',
+            observedAt: '2026-12-14T00:00:00.000Z',
+          },
+        },
+        crowdSummary: {
+          level: 'moderate',
+          isOfficialOperatorFeed: false,
+          provenance: {
+            confidence: 'estimated',
+            source: 'static_schedule',
+            sourceId: 'fixture',
+            observedAt: '2026-12-14T00:00:00.000Z',
+          },
+        },
+      },
+      [
+        {
+          stationId: 'delhi-ncr:dashrath-puri',
+          cityCode: 'delhi-ncr',
+          name: 'Dashrath Puri',
+          lineIds: ['delhi-ncr:blue', 'delhi-ncr:magenta'],
+          location: { lat: 28.6045, lng: 77.081 },
+          stepFreeAccess: false,
+          hasLifts: false,
+          hasTactilePaving: false,
+          datasetVersion: 'open-gtfs-2026.12',
+        },
+      ],
+    );
+    expect(pf.shortLabel).toBe('PF 3 (Est.)');
   });
 });

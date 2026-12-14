@@ -1,4 +1,9 @@
-import type { JourneyOptionDto, StationGateDto } from '@metroai/contracts';
+import type {
+  JourneyLegDto,
+  JourneyOptionDto,
+  StationGateDto,
+  StationSummaryDto,
+} from '@metroai/contracts';
 import type { GeoPoint } from '@metroai/domain';
 
 export type RouteFilterMode = 'best' | 'fastest' | 'fewer_changes';
@@ -572,14 +577,20 @@ export interface MetroServiceStatus {
 
 function parseHhMmToMinutes(value: string | null | undefined, fallbackMinutes: number): number {
   if (!value) return fallbackMinutes;
-  const match = /^(\d{1,2}):(\d{2})/.exec(value.trim());
+  const match = /^(\d{1,2}):(\d{2})(?:\s*(AM|PM))?/i.exec(value.trim());
   if (!match) return fallbackMinutes;
   const rawHour = Number(match[1]);
   const minute = Number(match[2]);
   if (!Number.isFinite(rawHour) || !Number.isFinite(minute) || minute < 0 || minute > 59) {
     return fallbackMinutes;
   }
-  const hour = rawHour === 24 ? 0 : rawHour;
+  const meridiem = match[3]?.toUpperCase();
+  let hour = rawHour === 24 ? 0 : rawHour;
+  if (meridiem === 'AM') {
+    hour = hour === 12 ? 0 : hour;
+  } else if (meridiem === 'PM') {
+    hour = hour < 12 ? hour + 12 : hour;
+  }
   if (hour < 0 || hour > 23) return fallbackMinutes;
   return hour * 60 + minute;
 }
@@ -780,4 +791,49 @@ export function projectGeoPointsToViewport(
       y: Math.round(Math.max(16, Math.min(height - 16, y)) * 10) / 10,
     };
   });
+}
+
+export interface LegPlatformDisplay {
+  readonly label: string;
+  readonly shortLabel: string;
+  readonly isEstimated: boolean;
+}
+
+/**
+ * Resolves the boarding platform badge for a metro leg using verified operator
+ * assignments first, or deterministic directional numbering matching static GTFS schedules.
+ */
+export function resolveLegPlatformDisplay(
+  leg: JourneyLegDto | null | undefined,
+  stations?: readonly StationSummaryDto[],
+): LegPlatformDisplay {
+  if (!leg) {
+    return { label: 'Platform Est.', shortLabel: 'PF 1 (Est.)', isEstimated: true };
+  }
+  const verified = leg.platformAssignment.value?.trim();
+  if (verified) {
+    const clean = /^pf\b|^platform\b/i.test(verified) ? verified : `PF ${verified}`;
+    return {
+      label: clean,
+      shortLabel: clean,
+      isEstimated: leg.platformAssignment.provenance.confidence !== 'verified',
+    };
+  }
+
+  const fromStation = stations?.find((s) => s.stationId === leg.fromStationId);
+  const lineIndex =
+    leg.lineId && fromStation?.lineIds ? Math.max(0, fromStation.lineIds.indexOf(leg.lineId)) : 0;
+
+  const firstStop = leg.stops?.[0];
+  const nextStop = leg.stops?.[1] ?? leg.stops?.[leg.stops.length - 1];
+  const dLat = firstStop && nextStop ? nextStop.location.lat - firstStop.location.lat : 0;
+  const dLng = firstStop && nextStop ? nextStop.location.lng - firstStop.location.lng : 0;
+  const directionSlot = dLat + dLng >= 0 ? 1 : 2;
+  const pfNum = lineIndex * 2 + directionSlot;
+
+  return {
+    label: `PF ${pfNum} (Est.)`,
+    shortLabel: `PF ${pfNum} (Est.)`,
+    isEstimated: true,
+  };
 }

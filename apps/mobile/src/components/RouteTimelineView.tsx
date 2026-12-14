@@ -16,7 +16,10 @@ import {
   computeRouteStopStatuses,
   getLineBadgeStyle,
   getRouteTotalStops,
+  resolveLegPlatformDisplay,
 } from '../features/journey/route-helpers';
+import { useCityDirectory } from '../features/stations/useCityStations';
+import { useSessionStore } from '../state/session-store';
 import { useThemeColors } from '../theme/ThemeProvider';
 import { radii, spacing, typography } from '../theme/tokens';
 import { CoachCrowdStrip } from './CoachCrowdStrip';
@@ -105,6 +108,8 @@ export function RouteTimelineView({
   readonly onOpenInterchangeGuide?: (target: InterchangeGuideTarget) => void;
 }) {
   const colors = useThemeColors();
+  const cityCode = useSessionStore((s) => s.selectedCityCode);
+  const directoryQuery = useCityDirectory(cityCode, true);
   const totalStops = getRouteTotalStops(option);
   const totalDistanceKm = getOptionDistanceKm(option);
   const firstMetroLeg = option.legs.find((l) => l.mode === 'metro');
@@ -208,6 +213,8 @@ export function RouteTimelineView({
           const transferGates = leg.stops?.[0]?.gates ?? [];
           const transferStatus = progress.getStopStatus(index, leg.fromStationId);
           const transferReached = transferStatus !== 'upcoming';
+          const prevPf = resolveLegPlatformDisplay(prevMetro, directoryQuery.data);
+          const nextPf = resolveLegPlatformDisplay(nextMetro, directoryQuery.data);
 
           return (
             <GlassCard
@@ -249,15 +256,13 @@ export function RouteTimelineView({
               </View>
 
               <View style={styles.interchangeMetaGrid}>
-                <Text style={[typography.caption, { color: colors.textSecondary }]}>
-                  Walk Time:{' '}
-                  <Text style={{ color: colors.textPrimary, fontWeight: '700' }}>
-                    ~{leg.estimatedMinutes} min
-                  </Text>
-                  {' · '}Platform transfer at {leg.fromStationName}
+                <Text
+                  style={[typography.caption, { color: colors.textPrimary, fontWeight: '700' }]}
+                >
+                  {prevPf.shortLabel} → {nextPf.shortLabel} · Walk ~{leg.estimatedMinutes} min
                 </Text>
                 <Text style={[typography.caption, { color: colors.textSecondary }]}>
-                  Follow the colored ground tape and overhead direction boards.
+                  Platform transfer at {leg.fromStationName} · Follow colored floor tape & signs.
                 </Text>
               </View>
 
@@ -272,11 +277,11 @@ export function RouteTimelineView({
                       fromLineId: prevMetro?.lineId ?? null,
                       fromLineName: prevMetro?.lineName ?? null,
                       fromLineColorHex: prevMetro?.lineColorHex ?? null,
-                      fromPlatformLabel: prevMetro?.platformAssignment.value ?? null,
+                      fromPlatformLabel: prevPf.shortLabel,
                       toLineId: nextMetro?.lineId ?? null,
                       toLineName: nextMetro?.lineName ?? null,
                       toLineColorHex: nextMetro?.lineColorHex ?? null,
-                      toPlatformLabel: nextMetro?.platformAssignment.value ?? null,
+                      toPlatformLabel: nextPf.shortLabel,
                       towards: nextMetro?.towards ?? nextMetro?.toStationName ?? null,
                       walkMinutes: leg.estimatedMinutes,
                       gates: transferGates,
@@ -314,6 +319,7 @@ export function RouteTimelineView({
         const stops = leg.stops ?? [];
         const legBannerStatus = progress.getLegBannerStatus(index);
         const legBannerActive = legBannerStatus !== 'upcoming';
+        const legPlatform = resolveLegPlatformDisplay(leg, directoryQuery.data);
 
         return (
           <GlassCard
@@ -345,10 +351,8 @@ export function RouteTimelineView({
                   min
                   {leg.distanceKm ? ` · ${leg.distanceKm} km` : ''}
                 </Text>
-                <Text style={[typography.caption, { color: colors.accent, fontWeight: '700' }]}>
-                  {leg.platformAssignment.value
-                    ? `Platform ${leg.platformAssignment.value}`
-                    : 'Platform: Feed pending'}
+                <Text style={[typography.caption, { color: colors.accent, fontWeight: '800' }]}>
+                  Board {legPlatform.label}
                 </Text>
               </View>
 
@@ -470,7 +474,7 @@ export function RouteTimelineView({
                             ]}
                           >
                             {isFirst
-                              ? 'Board here'
+                              ? `Board here · ${legPlatform.shortLabel}`
                               : isLast
                                 ? `~${Math.round(stop.cumulativeMinutes)} min`
                                 : `+${Math.round(stop.cumulativeMinutes)} min · ~${stop.estimatedDwellSeconds}s stop`}
