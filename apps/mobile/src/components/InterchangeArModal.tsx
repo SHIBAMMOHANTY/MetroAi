@@ -1,0 +1,1043 @@
+import { Ionicons } from '@expo/vector-icons';
+import { IndoorRouteResponseSchema, type IndoorRouteResponse } from '@metroai/contracts';
+import type { SupportedLocale } from '@metroai/domain';
+import { useQuery } from '@tanstack/react-query';
+import { CameraView, useCameraPermissions } from 'expo-camera';
+import * as Location from 'expo-location';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import Svg, {
+  Circle,
+  Defs,
+  G,
+  Line,
+  LinearGradient as SvgLinearGradient,
+  Polyline,
+  Rect,
+  Stop,
+  Text as SvgText,
+} from 'react-native-svg';
+import {
+  buildIndoorShortestPathPlan,
+  getStepTextByLocale,
+  type FloorplanStep,
+  type IndoorGuideMode,
+  type InterchangeGuideTarget,
+} from '../features/indoor/shortest-path-map';
+import { getLineBadgeStyle } from '../features/journey/route-helpers';
+import { createDefaultApiClient } from '../services/api-client';
+import { speakGuidance, stopVoiceGuidance } from '../services/voice-guidance';
+import { useSessionStore } from '../state/session-store';
+import { layout, radii, spacing } from '../theme/tokens';
+import { StationGatesCard } from './StationGatesCard';
+
+export type { InterchangeGuideTarget };
+
+const indoorClient = createDefaultApiClient(2500);
+
+function getTurnIcon(turnType: FloorplanStep['turnType']): keyof typeof Ionicons.glyphMap {
+  switch (turnType) {
+    case 'left':
+      return 'arrow-undo';
+    case 'right':
+      return 'arrow-redo';
+    case 'escalator':
+    case 'lift':
+      return 'swap-vertical';
+    case 'cab':
+      return 'car-sport-outline';
+    case 'board':
+      return 'train-outline';
+    default:
+      return 'arrow-up';
+  }
+}
+
+export function InterchangeArModal({
+  visible,
+  target,
+  locale,
+  voiceEnabled,
+  onToggleVoice,
+  onClose,
+}: {
+  readonly visible: boolean;
+  readonly target: InterchangeGuideTarget | null;
+  readonly locale: SupportedLocale;
+  readonly voiceEnabled: boolean;
+  readonly onToggleVoice: () => void;
+  readonly onClose: () => void;
+}) {
+  const cityCode = useSessionStore((s) => s.selectedCityCode);
+  const requireStepFree = useSessionStore((s) => s.requireStepFree);
+  const [cameraPermission, requestCameraPermission] = useCameraPermissions();
+  const [viewMode, setViewMode] = useState<'2d' | 'ar'>('2d');
+  const [guideMode, setGuideMode] = useState<IndoorGuideMode>('transfer_or_exit');
+  const [activeStepIdx, setActiveStepIdx] = useState(0);
+  const [autoVoiceWalk, setAutoVoiceWalk] = useState(true);
+  const [headingDeg, setHeadingDeg] = useState<number | null>(null);
+
+  const fromStyle = getLineBadgeStyle(
+    target?.fromLineId ?? null,
+    target?.fromLineName,
+    target?.fromLineColorHex,
+  );
+  const toStyle = getLineBadgeStyle(
+    target?.toLineId ?? null,
+    target?.toLineName,
+    target?.toLineColorHex,
+  );
+  const isInterchange = Boolean(target?.toLineId);
+
+  const indoorRouteQuery = useQuery<IndoorRouteResponse['data'] | null>({
+    queryKey: ['indoor-route', cityCode, target?.stationId ?? 'none', guideMode, requireStepFree],
+    enabled: visible && Boolean(target?.stationId),
+    staleTime: 10 * 60 * 1000,
+    retry: 0,
+    queryFn: async () => {
+      if (!target?.stationId) return null;
+      try {
+        const toNode = guideMode === 'cab_pickup' ? 'gate-exit-1' : 'pf-transfer-2';
+        const res = await indoorClient.request(
+          `/v1/cities/${encodeURIComponent(cityCode)}/stations/${encodeURIComponent(target.stationId)}/indoor-route?fromNodeId=pf-arrival-1&toNodeId=${encodeURIComponent(toNode)}&requireStepFree=${String(requireStepFree || target.stepFree)}`,
+          IndoorRouteResponseSchema,
+        );
+        return res.data;
+      } catch {
+        return null;
+      }
+    },
+  });
+
+  const plan = useMemo(() => {
+    if (!target) return null;
+    return buildIndoorShortestPathPlan({
+      stationName: target.stationName,
+      fromLineLabel: fromStyle.label,
+      toLineLabel: toStyle.label,
+      isInterchange,
+      towards: target.towards,
+      walkMinutes: target.walkMinutes,
+      stepFree: requireStepFree || target.stepFree,
+      gates: target.gates,
+      mode: guideMode,
+      verifiedRoute: indoorRouteQuery.data ?? null,
+    });
+  }, [
+    target,
+    fromStyle.label,
+    toStyle.label,
+    isInterchange,
+    requireStepFree,
+    guideMode,
+    indoorRouteQuery.data,
+  ]);
+
+  // Reset modal state on open/target change
+  useEffect(() => {
+    if (!visible) {
+      stopVoiceGuidance();
+      return;
+    }
+    setViewMode('2d');
+    setGuideMode('transfer_or_exit');
+    setActiveStepIdx(0);
+    setAutoVoiceWalk(true);
+  }, [visible, target?.stationName, target?.stationId]);
+
+  useEffect(() => {
+    if (!visible || viewMode !== 'ar') return;
+    let sub: Location.LocationSubscription | null = null;
+    void Location.watchHeadingAsync((h) => {
+      const deg = h.trueHeading >= 0 ? h.trueHeading : h.magHeading;
+      setHeadingDeg(Math.round(deg));
+    })
+      .then((s) => {
+        sub = s;
+      })
+      .catch(() => {
+        setHeadingDeg(null);
+      });
+
+    return () => {
+      sub?.remove();
+    };
+  }, [visible, viewMode]);
+
+  const speakCurrentStep = useCallback(
+    (step: FloorplanStep | undefined) => {
+      if (!step) return;
+      const localized = getStepTextByLocale(step, locale);
+      speakGuidance(localized.voice, locale, voiceEnabled);
+    },
+    [locale, voiceEnabled],
+  );
+
+  // Continuous turn-by-turn voice narration while navigating indoors
+  useEffect(() => {
+    if (!visible || !plan || !voiceEnabled) {
+      return;
+    }
+    const current = plan.steps[activeStepIdx];
+    if (!current) return;
+
+    const localized = getStepTextByLocale(current, locale);
+    let advanceTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const scheduleNextStep = () => {
+      if (!autoVoiceWalk || activeStepIdx >= plan.steps.length - 1) return;
+      if (advanceTimer) clearTimeout(advanceTimer);
+      advanceTimer = setTimeout(() => {
+        setActiveStepIdx((prev) => (prev < plan.steps.length - 1 ? prev + 1 : prev));
+      }, 2800);
+    };
+
+    const spoke = speakGuidance(localized.voice, locale, true, {
+      onDone: scheduleNextStep,
+      onError: scheduleNextStep,
+    });
+
+    // Fallback timed pacing if TTS engine callbacks are unavailable in simulator/headless mode
+    const fallbackTimer =
+      autoVoiceWalk && activeStepIdx < plan.steps.length - 1
+        ? setTimeout(
+            () => {
+              setActiveStepIdx((prev) => (prev < plan.steps.length - 1 ? prev + 1 : prev));
+            },
+            spoke ? 9500 : 6500,
+          )
+        : null;
+
+    return () => {
+      if (advanceTimer) clearTimeout(advanceTimer);
+      if (fallbackTimer) clearTimeout(fallbackTimer);
+    };
+  }, [visible, plan, activeStepIdx, voiceEnabled, autoVoiceWalk, locale]);
+
+  if (!target || !plan) return null;
+
+  const activeColor = isInterchange ? toStyle.stripe : fromStyle.stripe;
+  const currentStep = plan.steps[Math.min(activeStepIdx, plan.steps.length - 1)] ?? plan.steps[0];
+  const currentLocalized = currentStep
+    ? getStepTextByLocale(currentStep, locale)
+    : { headline: '', voice: '' };
+  const polylinePoints = plan.nodes.map((n) => `${n.x},${n.y}`).join(' ');
+  const activeNodeIdx = Math.min(activeStepIdx, plan.nodes.length - 1);
+  const activeNode = plan.nodes[activeNodeIdx] ?? plan.nodes[0];
+
+  return (
+    <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
+      <SafeAreaView style={[styles.safe, { backgroundColor: '#070E27' }]} edges={['top', 'bottom']}>
+        <View style={styles.topBar}>
+          <Pressable accessibilityRole="button" onPress={onClose} style={styles.iconBtn}>
+            <Ionicons name="close" size={22} color="#FFFFFF" />
+          </Pressable>
+
+          <View style={styles.topTitleWrap}>
+            <Text style={styles.topKicker}>
+              {isInterchange ? 'SHORTEST INTERCHANGE PATH' : 'SHORTEST EXIT & CAB PATH'}
+            </Text>
+            <Text style={styles.topTitle} numberOfLines={1}>
+              {target.stationName}
+            </Text>
+          </View>
+
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => {
+              if (voiceEnabled) stopVoiceGuidance();
+              onToggleVoice();
+            }}
+            style={[
+              styles.voiceBtn,
+              { backgroundColor: voiceEnabled ? '#1D4ED8' : 'rgba(255,255,255,0.14)' },
+            ]}
+          >
+            <Ionicons
+              name={voiceEnabled ? 'volume-high' : 'volume-mute'}
+              size={18}
+              color="#FFFFFF"
+            />
+          </Pressable>
+        </View>
+
+        {/* Destination Target Switcher: Platform Transfer / Exit vs Cab Pickup */}
+        <View style={styles.modeSwitchRow}>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => {
+              setGuideMode('transfer_or_exit');
+              setActiveStepIdx(0);
+            }}
+            style={[
+              styles.modeTab,
+              guideMode === 'transfer_or_exit' ? styles.modeTabActive : undefined,
+            ]}
+          >
+            <Ionicons
+              name={isInterchange ? 'swap-horizontal' : 'exit-outline'}
+              size={15}
+              color="#FFFFFF"
+            />
+            <Text style={styles.modeTabText}>
+              {isInterchange ? 'Platform Transfer' : 'Exit Gate'}
+            </Text>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => {
+              setGuideMode('cab_pickup');
+              setActiveStepIdx(0);
+            }}
+            style={[styles.modeTab, guideMode === 'cab_pickup' ? styles.modeTabActive : undefined]}
+          >
+            <Ionicons name="car-sport-outline" size={15} color="#FFFFFF" />
+            <Text style={styles.modeTabText}>Cab & Auto Lane</Text>
+          </Pressable>
+        </View>
+
+        <ScrollView contentContainerStyle={styles.scrollBody} showsVerticalScrollIndicator={false}>
+          <View style={styles.transferStrip}>
+            <View style={[styles.lineTag, { backgroundColor: fromStyle.stripe }]}>
+              <Text style={styles.lineTagText}>{fromStyle.label}</Text>
+            </View>
+            {isInterchange ? (
+              <>
+                <Ionicons name="arrow-forward" size={16} color="#93C5FD" />
+                <View style={[styles.lineTag, { backgroundColor: toStyle.stripe }]}>
+                  <Text style={styles.lineTagText}>{toStyle.label}</Text>
+                </View>
+              </>
+            ) : null}
+            <View style={styles.metaPill}>
+              <Text style={styles.metaPillText}>
+                ~{plan.totalDistanceMeters}m · {plan.estimatedMinutes} min
+              </Text>
+            </View>
+          </View>
+
+          {viewMode === '2d' ? (
+            <View style={styles.mapSectionCard}>
+              <View style={styles.mapHeaderRow}>
+                <View style={styles.mapHeaderLeft}>
+                  <Text style={styles.mapKicker}>
+                    {plan.sourceKind === 'verified_indoor_graph'
+                      ? 'VERIFIED INDOOR SHORTEST PATH'
+                      : 'ESTIMATED 2D SHORTEST PATH'}
+                  </Text>
+                  <Text style={styles.mapHeading} numberOfLines={1}>
+                    Follow highlighted path · ~{plan.totalDistanceMeters}m
+                  </Text>
+                </View>
+
+                {/* CORNER BUTTON: OPEN AR MODE */}
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Open AR Mode"
+                  onPress={() => setViewMode('ar')}
+                  style={styles.arCornerBtn}
+                >
+                  <Ionicons name="camera" size={14} color="#FFFFFF" />
+                  <Text style={styles.arCornerBtnText}>Open AR Mode</Text>
+                </Pressable>
+              </View>
+
+              <View style={styles.svgMapFrame}>
+                <Svg width="100%" height={192} viewBox="0 0 320 190">
+                  <Defs>
+                    <SvgLinearGradient id="floorBg" x1="0" y1="0" x2="1" y2="1">
+                      <Stop offset="0" stopColor="#0F172A" />
+                      <Stop offset="1" stopColor="#1E293B" />
+                    </SvgLinearGradient>
+                  </Defs>
+
+                  <Rect
+                    x="2"
+                    y="2"
+                    width="316"
+                    height="186"
+                    rx="14"
+                    fill="url(#floorBg)"
+                    stroke="rgba(148,163,184,0.22)"
+                    strokeWidth="1"
+                  />
+
+                  {/* Architectural reference grid lines */}
+                  {[48, 96, 144].map((gy) => (
+                    <Line
+                      key={`gy-${gy}`}
+                      x1="12"
+                      y1={gy}
+                      x2="308"
+                      y2={gy}
+                      stroke="rgba(148,163,184,0.09)"
+                      strokeWidth="1"
+                    />
+                  ))}
+                  {[80, 160, 240].map((gx) => (
+                    <Line
+                      key={`gx-${gx}`}
+                      x1={gx}
+                      y1="12"
+                      x2={gx}
+                      y2="178"
+                      stroke="rgba(148,163,184,0.09)"
+                      strokeWidth="1"
+                    />
+                  ))}
+
+                  {/* Longer alternate/decoy corridors so the shortest path stands out */}
+                  {plan.decoyEdges.map((edge, idx) => (
+                    <Line
+                      key={`decoy-${idx}`}
+                      x1={edge.x1}
+                      y1={edge.y1}
+                      x2={edge.x2}
+                      y2={edge.y2}
+                      stroke="rgba(148,163,184,0.28)"
+                      strokeWidth="3"
+                      strokeDasharray="5,5"
+                    />
+                  ))}
+
+                  {/* Highlighted Shortest Path polyline */}
+                  <Polyline
+                    points={polylinePoints}
+                    fill="none"
+                    stroke={activeColor}
+                    strokeOpacity={0.32}
+                    strokeWidth="11"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                  <Polyline
+                    points={polylinePoints}
+                    fill="none"
+                    stroke={activeColor}
+                    strokeWidth="4.5"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+
+                  {/* Distance markers on corridor segments */}
+                  {plan.nodes.slice(0, -1).map((node, idx) => {
+                    const nextNode = plan.nodes[idx + 1];
+                    if (!nextNode) return null;
+                    const mx = Math.round((node.x + nextNode.x) / 2);
+                    const my = Math.round((node.y + nextNode.y) / 2) - 8;
+                    const dist = plan.steps[idx]?.distanceMeters ?? 20;
+                    return (
+                      <G key={`dist-${node.id}`}>
+                        <Rect
+                          x={mx - 16}
+                          y={my - 9}
+                          width="32"
+                          height="16"
+                          rx="8"
+                          fill="#0F172A"
+                          stroke={activeColor}
+                          strokeWidth="1"
+                        />
+                        <SvgText
+                          x={mx}
+                          y={my + 2}
+                          fontSize="9"
+                          fontWeight="700"
+                          fill="#F8FAFC"
+                          textAnchor="middle"
+                        >
+                          {dist}m
+                        </SvgText>
+                      </G>
+                    );
+                  })}
+
+                  {/* Corridor nodes & YOU pulse indicator */}
+                  {plan.nodes.map((node, idx) => {
+                    const isCurrent = idx === activeNodeIdx;
+                    const isDone = idx < activeNodeIdx;
+                    return (
+                      <G key={node.id}>
+                        {isCurrent ? (
+                          <Circle
+                            cx={node.x}
+                            cy={node.y}
+                            r="16"
+                            fill={activeColor}
+                            fillOpacity={0.28}
+                          />
+                        ) : null}
+                        <Circle
+                          cx={node.x}
+                          cy={node.y}
+                          r={isCurrent ? '10.5' : '9'}
+                          fill={isDone || isCurrent ? activeColor : '#334155'}
+                          stroke="#FFFFFF"
+                          strokeWidth={isCurrent ? '2.5' : '1.5'}
+                        />
+                        <SvgText
+                          x={node.x}
+                          y={node.y + 3.5}
+                          fontSize="8.5"
+                          fontWeight="800"
+                          fill="#FFFFFF"
+                          textAnchor="middle"
+                        >
+                          {idx + 1}
+                        </SvgText>
+                        <SvgText
+                          x={node.x}
+                          y={node.y + (node.y < 75 ? -15 : 22)}
+                          fontSize="9.5"
+                          fontWeight={isCurrent ? '800' : '600'}
+                          fill={isCurrent ? '#FFFFFF' : '#CBD5E1'}
+                          textAnchor="middle"
+                        >
+                          {node.shortLabel}
+                        </SvgText>
+                      </G>
+                    );
+                  })}
+                </Svg>
+              </View>
+
+              <View style={styles.mapLegendRow}>
+                <Text style={styles.mapHint}>{plan.confidenceNote}</Text>
+                {activeNode ? (
+                  <View style={[styles.nowAtPill, { borderColor: activeColor }]}>
+                    <View style={[styles.nowAtDot, { backgroundColor: activeColor }]} />
+                    <Text style={styles.nowAtText}>{activeNode.label}</Text>
+                  </View>
+                ) : null}
+              </View>
+            </View>
+          ) : (
+            <View style={styles.arViewport}>
+              {cameraPermission?.granted ? (
+                <CameraView style={StyleSheet.absoluteFill} facing="back" />
+              ) : (
+                <View style={styles.arPermissionFallback}>
+                  <Ionicons name="camera-outline" size={34} color="#93C5FD" />
+                  <Text style={styles.arFallbackTitle}>Camera permission enables AR view</Text>
+                  <Text style={styles.arFallbackBody}>
+                    See colored turn arrows & meter distances overlaid live over the station
+                    walkway.
+                  </Text>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => void requestCameraPermission()}
+                    style={styles.enableCamBtn}
+                  >
+                    <Text style={styles.enableCamText}>Enable Camera for AR</Text>
+                  </Pressable>
+                </View>
+              )}
+
+              <View style={styles.arHudOverlay} pointerEvents="box-none">
+                <View style={styles.arTopPills}>
+                  <View style={styles.hudChip}>
+                    <Ionicons name="compass" size={14} color="#60A5FA" />
+                    <Text style={styles.hudChipText}>
+                      {headingDeg !== null ? `${headingDeg}° Heading` : 'AR Compass Active'}
+                    </Text>
+                  </View>
+
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => setViewMode('2d')}
+                    style={styles.arExitCornerBtn}
+                  >
+                    <Ionicons name="map-outline" size={14} color="#FFFFFF" />
+                    <Text style={styles.arCornerBtnText}>2D Map</Text>
+                  </Pressable>
+                </View>
+
+                <View style={[styles.arDirectionChevronCard, { borderColor: activeColor }]}>
+                  <View style={[styles.arArrowCircle, { backgroundColor: activeColor }]}>
+                    <Ionicons
+                      name={getTurnIcon(currentStep?.turnType ?? 'straight')}
+                      size={28}
+                      color="#FFFFFF"
+                    />
+                  </View>
+                  <View style={styles.arDirBody}>
+                    <Text style={styles.arDirHeadline}>
+                      {currentStep?.distanceMeters ?? 20}m · {currentLocalized.headline}
+                    </Text>
+                    <Text style={styles.arDirSub}>{currentLocalized.voice}</Text>
+                  </View>
+                </View>
+
+                <Text style={styles.arSafetyNote}>
+                  Live AR HUD · Voice guides every turn automatically (
+                  {plan.sourceKind === 'verified_indoor_graph' ? 'Verified' : 'Estimated'})
+                </Text>
+              </View>
+            </View>
+          )}
+
+          {/* TURN-BY-TURN SHORTEST PATH STEPS & CONTINUOUS VOICE LOOP CONTROLS */}
+          <View style={styles.stepsCard}>
+            <View style={styles.stepsHeader}>
+              <View>
+                <Text style={styles.stepsTitle}>Turn-by-Turn Voice Commands</Text>
+                <Text style={styles.stepsSubtitle}>
+                  {voiceEnabled && autoVoiceWalk
+                    ? 'Auto-guiding each turn in voice'
+                    : voiceEnabled
+                      ? 'Tap any step to hear turn'
+                      : 'Voice muted'}
+                </Text>
+              </View>
+
+              <View style={styles.voiceActionGroup}>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => setAutoVoiceWalk((v) => !v)}
+                  style={[
+                    styles.autoPillBtn,
+                    { backgroundColor: autoVoiceWalk ? '#16A34A' : 'rgba(255,255,255,0.12)' },
+                  ]}
+                >
+                  <Ionicons name={autoVoiceWalk ? 'play' : 'pause'} size={13} color="#FFFFFF" />
+                  <Text style={styles.speakBtnText}>{autoVoiceWalk ? 'Auto' : 'Manual'}</Text>
+                </Pressable>
+
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => speakCurrentStep(currentStep)}
+                  style={styles.speakBtn}
+                >
+                  <Ionicons name="volume-high" size={14} color="#FFFFFF" />
+                  <Text style={styles.speakBtnText}>{locale === 'hi' ? 'सुनें' : 'Speak'}</Text>
+                </Pressable>
+              </View>
+            </View>
+
+            {plan.steps.map((step, idx) => {
+              const active = idx === activeStepIdx;
+              const locText = getStepTextByLocale(step, locale);
+              return (
+                <Pressable
+                  key={step.id}
+                  accessibilityRole="button"
+                  onPress={() => {
+                    setActiveStepIdx(idx);
+                    speakCurrentStep(step);
+                  }}
+                  style={[
+                    styles.stepRow,
+                    {
+                      borderColor: active ? activeColor : 'rgba(255,255,255,0.14)',
+                      backgroundColor: active ? 'rgba(37,99,235,0.24)' : 'rgba(255,255,255,0.06)',
+                    },
+                  ]}
+                >
+                  <View
+                    style={[
+                      styles.stepBadge,
+                      { backgroundColor: active ? activeColor : 'rgba(255,255,255,0.16)' },
+                    ]}
+                  >
+                    <Text style={styles.stepNum}>{idx + 1}</Text>
+                  </View>
+                  <View style={styles.stepTextCol}>
+                    <Text style={styles.stepHead}>
+                      {step.distanceMeters}m · {locText.headline}
+                    </Text>
+                    <Text style={styles.stepSub}>{locText.voice}</Text>
+                  </View>
+                  <Ionicons name={getTurnIcon(step.turnType)} size={20} color="#CBD5E1" />
+                </Pressable>
+              );
+            })}
+          </View>
+
+          <StationGatesCard stationName={target.stationName} gates={target.gates} />
+        </ScrollView>
+      </SafeAreaView>
+    </Modal>
+  );
+}
+
+const styles = StyleSheet.create({
+  safe: {
+    flex: 1,
+  },
+  topBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+    gap: spacing.sm,
+  },
+  iconBtn: {
+    width: layout.minTouchTarget,
+    height: layout.minTouchTarget,
+    borderRadius: radii.pill,
+    backgroundColor: 'rgba(255,255,255,0.12)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  topTitleWrap: {
+    flex: 1,
+    alignItems: 'center',
+  },
+  topKicker: {
+    color: '#93C5FD',
+    fontSize: 10.5,
+    fontWeight: '700',
+    letterSpacing: 0.7,
+  },
+  topTitle: {
+    color: '#FFFFFF',
+    fontSize: 18,
+    fontWeight: '800',
+  },
+  voiceBtn: {
+    width: layout.minTouchTarget,
+    height: layout.minTouchTarget,
+    borderRadius: radii.pill,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modeSwitchRow: {
+    flexDirection: 'row',
+    marginHorizontal: spacing.md,
+    backgroundColor: 'rgba(255,255,255,0.08)',
+    borderRadius: radii.pill,
+    padding: 4,
+    gap: 4,
+  },
+  modeTab: {
+    flex: 1,
+    minHeight: 38,
+    borderRadius: radii.pill,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+  },
+  modeTabActive: {
+    backgroundColor: '#2563EB',
+  },
+  modeTabText: {
+    color: '#FFFFFF',
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  scrollBody: {
+    padding: spacing.md,
+    gap: spacing.md,
+  },
+  transferStrip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  lineTag: {
+    borderRadius: radii.pill,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+  },
+  lineTagText: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  metaPill: {
+    borderRadius: radii.pill,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    backgroundColor: 'rgba(255,255,255,0.1)',
+  },
+  metaPillText: {
+    color: '#E2E8F0',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  mapSectionCard: {
+    backgroundColor: 'rgba(15, 23, 42, 0.94)',
+    borderRadius: radii.lg,
+    borderWidth: 1,
+    borderColor: 'rgba(147, 197, 253, 0.25)',
+    padding: spacing.md,
+    gap: spacing.sm,
+  },
+  mapHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  mapHeaderLeft: {
+    flex: 1,
+    minWidth: 0,
+  },
+  mapKicker: {
+    color: '#93C5FD',
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 0.7,
+  },
+  mapHeading: {
+    color: '#FFFFFF',
+    fontSize: 14.5,
+    fontWeight: '800',
+  },
+  arCornerBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: '#2563EB',
+    borderWidth: 1,
+    borderColor: '#60A5FA',
+    borderRadius: radii.pill,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+  },
+  arExitCornerBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: 'rgba(15,23,42,0.88)',
+    borderWidth: 1,
+    borderColor: '#60A5FA',
+    borderRadius: radii.pill,
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+  },
+  arCornerBtnText: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  svgMapFrame: {
+    width: '100%',
+    borderRadius: radii.md,
+    overflow: 'hidden',
+  },
+  mapLegendRow: {
+    gap: 6,
+  },
+  nowAtPill: {
+    alignSelf: 'flex-start',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    borderWidth: 1,
+    borderRadius: radii.pill,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    backgroundColor: 'rgba(255,255,255,0.06)',
+  },
+  nowAtDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+  },
+  nowAtText: {
+    color: '#FFFFFF',
+    fontSize: 11.5,
+    fontWeight: '700',
+  },
+  mapHint: {
+    color: '#CBD5E1',
+    fontSize: 11.5,
+    lineHeight: 16,
+  },
+  arViewport: {
+    height: 300,
+    borderRadius: radii.lg,
+    overflow: 'hidden',
+    backgroundColor: '#0F172A',
+    borderWidth: 1,
+    borderColor: 'rgba(147,197,253,0.3)',
+  },
+  arPermissionFallback: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: spacing.lg,
+    gap: 8,
+  },
+  arFallbackTitle: {
+    color: '#FFFFFF',
+    fontSize: 15,
+    fontWeight: '700',
+    textAlign: 'center',
+  },
+  arFallbackBody: {
+    color: '#CBD5E1',
+    fontSize: 12.5,
+    textAlign: 'center',
+    lineHeight: 18,
+  },
+  enableCamBtn: {
+    marginTop: 4,
+    backgroundColor: '#2563EB',
+    borderRadius: radii.pill,
+    paddingHorizontal: 16,
+    paddingVertical: 9,
+  },
+  enableCamText: {
+    color: '#FFFFFF',
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  arHudOverlay: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    justifyContent: 'space-between',
+    padding: spacing.sm + 2,
+    backgroundColor: 'rgba(7,14,39,0.28)',
+  },
+  arTopPills: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: 8,
+  },
+  hudChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: 'rgba(15,23,42,0.82)',
+    borderRadius: radii.pill,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+  },
+  hudChipText: {
+    color: '#F8FAFC',
+    fontSize: 11.5,
+    fontWeight: '700',
+  },
+  arDirectionChevronCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    backgroundColor: 'rgba(15,23,42,0.88)',
+    borderRadius: radii.lg,
+    borderWidth: 2,
+    padding: spacing.sm + 2,
+  },
+  arArrowCircle: {
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  arDirBody: {
+    flex: 1,
+    gap: 2,
+  },
+  arDirHeadline: {
+    color: '#FFFFFF',
+    fontSize: 14.5,
+    fontWeight: '800',
+  },
+  arDirSub: {
+    color: '#CBD5E1',
+    fontSize: 12,
+    lineHeight: 17,
+  },
+  arSafetyNote: {
+    color: '#E2E8F0',
+    fontSize: 10.5,
+    textAlign: 'center',
+    backgroundColor: 'rgba(15,23,42,0.72)',
+    borderRadius: radii.sm,
+    paddingVertical: 4,
+    paddingHorizontal: 8,
+  },
+  stepsCard: {
+    backgroundColor: 'rgba(255,255,255,0.06)',
+    borderRadius: radii.lg,
+    padding: spacing.md,
+    gap: spacing.sm,
+  },
+  stepsHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  stepsTitle: {
+    color: '#FFFFFF',
+    fontSize: 15,
+    fontWeight: '800',
+  },
+  stepsSubtitle: {
+    color: '#93C5FD',
+    fontSize: 11.5,
+    fontWeight: '600',
+  },
+  voiceActionGroup: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  autoPillBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    borderRadius: radii.pill,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+  },
+  speakBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: '#2563EB',
+    borderRadius: radii.pill,
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+  },
+  speakBtnText: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  stepRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    borderWidth: 1.2,
+    borderRadius: radii.md,
+    padding: spacing.sm + 2,
+  },
+  stepBadge: {
+    width: 26,
+    height: 26,
+    borderRadius: 13,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  stepNum: {
+    color: '#FFFFFF',
+    fontSize: 12.5,
+    fontWeight: '800',
+  },
+  stepTextCol: {
+    flex: 1,
+    gap: 2,
+  },
+  stepHead: {
+    color: '#FFFFFF',
+    fontSize: 13.5,
+    fontWeight: '700',
+  },
+  stepSub: {
+    color: '#CBD5E1',
+    fontSize: 12,
+    lineHeight: 17,
+  },
+});

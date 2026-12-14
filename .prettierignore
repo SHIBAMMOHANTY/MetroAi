@@ -1,0 +1,8 @@
+dist
+node_modules
+coverage
+.expo
+package-lock.json
+expo-env.d.ts
+apps/mobile/android
+apps/mobile/ios

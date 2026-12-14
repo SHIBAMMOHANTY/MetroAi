@@ -1,0 +1,32 @@
+{
+  "name": "metroai",
+  "version": "0.1.0",
+  "private": true,
+  "description": "MetroAI multi-city metro companion platform monorepo",
+  "engines": {
+    "node": ">=22.0.0",
+    "npm": ">=10.0.0"
+  },
+  "workspaces": [
+    "packages/*",
+    "apps/*",
+    "workers/*"
+  ],
+  "scripts": {
+    "build": "npm run build --workspace=@metroai/domain --workspace=@metroai/contracts --workspace=@metroai/transit-data-ingestion --workspace=@metroai/api",
+    "eas-build-post-install": "npm run build --workspace=@metroai/domain --workspace=@metroai/contracts",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "npm run test --workspaces --if-present",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check ."
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.24.0",
+    "eslint": "^9.24.0",
+    "prettier": "^3.5.3",
+    "typescript": "^5.8.3",
+    "typescript-eslint": "^8.29.1",
+    "vitest": "^3.1.1"
+  }
+}

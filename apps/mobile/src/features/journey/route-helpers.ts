@@ -1,0 +1,548 @@
+import type { JourneyOptionDto, StationGateDto } from '@metroai/contracts';
+import type { GeoPoint } from '@metroai/domain';
+
+export type RouteFilterMode = 'best' | 'fastest' | 'fewer_changes';
+
+export interface LineBadgeStyle {
+  readonly bg: string;
+  readonly text: string;
+  readonly stripe: string;
+  readonly label: string;
+}
+
+const KNOWN_LINE_COLORS: Readonly<
+  Record<string, { readonly bg: string; readonly text: string; readonly stripe: string }>
+> = {
+  pink: { bg: '#FCE7F3', text: '#BE185D', stripe: '#EC4899' },
+  blue: { bg: '#DBEAFE', text: '#1D4ED8', stripe: '#2563EB' },
+  yellow: { bg: '#FEF3C7', text: '#A16207', stripe: '#EAB308' },
+  red: { bg: '#FEE2E2', text: '#B91C1C', stripe: '#DC2626' },
+  green: { bg: '#DCFCE7', text: '#15803D', stripe: '#16A34A' },
+  violet: { bg: '#EDE9FE', text: '#6D28D9', stripe: '#7C3AED' },
+  purple: { bg: '#EDE9FE', text: '#6D28D9', stripe: '#7C3AED' },
+  magenta: { bg: '#FAE8FF', text: '#A21CAF', stripe: '#C026D3' },
+  orange: { bg: '#FFEDD5', text: '#C2410C', stripe: '#EA580C' },
+  airport: { bg: '#FFEDD5', text: '#C2410C', stripe: '#EA580C' },
+  aqua: { bg: '#CFFAFE', text: '#0E7490', stripe: '#06B6D4' },
+  teal: { bg: '#CCFBF1', text: '#0F766E', stripe: '#14B8A6' },
+  grey: { bg: '#F1F5F9', text: '#334155', stripe: '#64748B' },
+  silver: { bg: '#F1F5F9', text: '#334155', stripe: '#64748B' },
+  rapid: { bg: '#E0F2FE', text: '#0369A1', stripe: '#0284C7' },
+};
+
+/**
+ * Resolves a high-contrast pill style and human-readable line label from optional
+ * operator color hex + line name/ID.
+ */
+export function getLineBadgeStyle(
+  lineId: string | null,
+  overrideName?: string | null,
+  overrideColorHex?: string | null,
+): LineBadgeStyle {
+  if (!lineId) {
+    return { bg: '#E2E8F0', text: '#334155', stripe: '#64748B', label: 'Walk' };
+  }
+
+  const labelCandidate = (overrideName?.trim() || lineId)
+    .replace(/[-_]/g, ' ')
+    .replace(/\b\w/g, (ch) => ch.toUpperCase())
+    .trim();
+
+  const searchBlob = `${lineId} ${overrideName ?? ''}`.toLowerCase();
+  const matchedKey = Object.keys(KNOWN_LINE_COLORS).find((key) => searchBlob.includes(key));
+  const namedPalette = matchedKey ? KNOWN_LINE_COLORS[matchedKey] : undefined;
+
+  const validOverrideHex =
+    overrideColorHex &&
+    /^#[0-9a-fA-F]{6}$/.test(overrideColorHex.trim()) &&
+    overrideColorHex.trim().toUpperCase() !== '#0A47C2'
+      ? overrideColorHex.trim()
+      : undefined;
+
+  const stripe = namedPalette?.stripe ?? validOverrideHex ?? '#0A47C2';
+  const bg = namedPalette?.bg ?? (validOverrideHex ? `${validOverrideHex}20` : '#E2ECFF');
+  const text = namedPalette?.text ?? validOverrideHex ?? '#0A47C2';
+
+  const label = labelCandidate.toLowerCase().includes('line')
+    ? labelCandidate
+    : `${labelCandidate} Line`;
+
+  return {
+    bg,
+    text,
+    stripe,
+    label,
+  };
+}
+
+/**
+ * Sorts backend journey options according to passenger filter preference
+ * without modifying server estimates or provenance.
+ */
+export function sortJourneyOptions(
+  options: readonly JourneyOptionDto[],
+  mode: RouteFilterMode,
+): JourneyOptionDto[] {
+  const copy = [...options];
+  if (mode === 'fastest') {
+    return copy.sort((a, b) => a.totalEstimatedMinutes - b.totalEstimatedMinutes);
+  }
+  if (mode === 'fewer_changes') {
+    return copy.sort(
+      (a, b) =>
+        a.interchangeCount - b.interchangeCount ||
+        a.totalEstimatedMinutes - b.totalEstimatedMinutes,
+    );
+  }
+  return copy.sort(
+    (a, b) =>
+      a.totalEstimatedMinutes +
+      a.interchangeCount * 4 -
+      (b.totalEstimatedMinutes + b.interchangeCount * 4),
+  );
+}
+
+/**
+ * Computes total stops across metro legs in a journey option.
+ */
+export function getRouteTotalStops(option: JourneyOptionDto): number {
+  return option.legs.reduce((sum, leg) => sum + (leg.mode === 'metro' ? leg.stopCount : 0), 0);
+}
+
+/**
+ * Formats an internal station ID slug (e.g. `delhi-ncr:dabri-mor`) into a clean
+ * human-readable station label when the full station record has not yet loaded.
+ */
+export function formatStationSlugName(stationId: string): string {
+  const trimmed = stationId.trim();
+  if (!trimmed) return '';
+  const withoutCity = trimmed.includes(':') ? (trimmed.split(':')[1] ?? trimmed) : trimmed;
+  return withoutCity
+    .replace(/[-_]+/g, ' ')
+    .replace(/\b\w/g, (ch) => ch.toUpperCase())
+    .trim();
+}
+
+/**
+ * Formats distance in meters into compact m / km display.
+ */
+export function formatDistanceCompact(distanceMeters: number): string {
+  if (distanceMeters < 1000) {
+    return `${Math.round(distanceMeters)} m`;
+  }
+  return `${(distanceMeters / 1000).toFixed(1)} km`;
+}
+
+/**
+ * Maps current hour (0-23) to localized greeting key.
+ */
+export function getGreetingKeyForHour(
+  hour: number,
+): 'homeGreetingMorning' | 'homeGreetingAfternoon' | 'homeGreetingEvening' {
+  if (hour >= 5 && hour < 12) return 'homeGreetingMorning';
+  if (hour >= 12 && hour < 17) return 'homeGreetingAfternoon';
+  return 'homeGreetingEvening';
+}
+
+export interface CommuterProgressInput {
+  readonly hasCompletedOnboarding: boolean;
+  readonly hasHomeStation: boolean;
+  readonly hasOfficeStation: boolean;
+  readonly routesPlannedCount: number;
+  readonly savedRoutesCount: number;
+  readonly journeysStartedCount: number;
+}
+
+export interface CommuterProgressStats {
+  readonly xp: number;
+  readonly level: number;
+  readonly title: string;
+  readonly nextLevelXp: number;
+  readonly progressRatio: number;
+}
+
+/**
+ * Computes commuter readiness/explorer progress purely from real user actions
+ * (never from fabricated trips or fake transit telemetry).
+ */
+export function computeCommuterProgress(input: CommuterProgressInput): CommuterProgressStats {
+  const xp =
+    (input.hasCompletedOnboarding ? 20 : 0) +
+    (input.hasHomeStation ? 15 : 0) +
+    (input.hasOfficeStation ? 15 : 0) +
+    Math.min(input.routesPlannedCount, 20) * 10 +
+    Math.min(input.savedRoutesCount, 10) * 10 +
+    Math.min(input.journeysStartedCount, 20) * 25;
+
+  if (xp < 40) {
+    return {
+      xp,
+      level: 1,
+      title: 'Metro Starter',
+      nextLevelXp: 40,
+      progressRatio: Math.max(0.08, xp / 40),
+    };
+  }
+  if (xp < 100) {
+    return {
+      xp,
+      level: 2,
+      title: 'Route Explorer',
+      nextLevelXp: 100,
+      progressRatio: (xp - 40) / 60,
+    };
+  }
+  if (xp < 200) {
+    return {
+      xp,
+      level: 3,
+      title: 'City Commuter',
+      nextLevelXp: 200,
+      progressRatio: (xp - 100) / 100,
+    };
+  }
+  return {
+    xp,
+    level: 4,
+    title: 'Transit Pro',
+    nextLevelXp: xp,
+    progressRatio: 1,
+  };
+}
+
+export interface SpeedTelemetry {
+  readonly speedKmh: number | null;
+  readonly label: string;
+  readonly isReliable: boolean;
+}
+
+/**
+ * Converts OS GPS speed (m/s) into km/h, marking negative/null values explicitly unavailable
+ * (common inside underground metro tunnels).
+ */
+export function formatSpeedKmh(speedMetersPerSec: number | null | undefined): SpeedTelemetry {
+  if (
+    speedMetersPerSec === null ||
+    speedMetersPerSec === undefined ||
+    !Number.isFinite(speedMetersPerSec) ||
+    speedMetersPerSec < 0
+  ) {
+    return {
+      speedKmh: null,
+      label: 'GPS unavailable',
+      isReliable: false,
+    };
+  }
+  const kmh = Math.round(speedMetersPerSec * 3.6);
+  return {
+    speedKmh: kmh,
+    label: `${kmh} km/h`,
+    isReliable: true,
+  };
+}
+
+export function haversineDistanceMeters(a: GeoPoint, b: GeoPoint): number {
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const r = 6_371_000;
+  const dLat = toRad(b.lat - a.lat);
+  const dLng = toRad(b.lng - a.lng);
+  const lat1 = toRad(a.lat);
+  const lat2 = toRad(b.lat);
+  const h =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+  return 2 * r * Math.asin(Math.min(1, Math.sqrt(h)));
+}
+
+export interface TrackedRouteStop {
+  readonly key: string;
+  readonly legIndex: number;
+  readonly legMode: 'metro' | 'interchange_walk';
+  readonly lineId: string | null;
+  readonly lineName: string | null;
+  readonly lineColorHex: string | null;
+  readonly towards: string | null;
+  readonly stationId: string;
+  readonly name: string;
+  readonly location: GeoPoint;
+  readonly cumulativeRouteMinutes: number;
+  readonly estimatedDwellSeconds: number;
+  readonly gates: readonly StationGateDto[];
+  readonly isInterchangeHere: boolean;
+  readonly transferToLineId: string | null;
+  readonly transferToLineName: string | null;
+  readonly transferToLineColorHex: string | null;
+  readonly transferToTowards: string | null;
+  readonly transferWalkMinutes: number;
+}
+
+export interface LiveJourneyMatchState {
+  readonly timelineStops: readonly TrackedRouteStop[];
+  readonly currentStopIndex: number | null;
+  readonly currentStop: TrackedRouteStop | null;
+  readonly nextStop: TrackedRouteStop | null;
+  readonly upcomingInterchange: TrackedRouteStop | null;
+  readonly isApproachingInterchange: boolean;
+  readonly distanceToCurrentMeters: number | null;
+  readonly inferenceConfidence: 'user_confirmed' | 'estimated' | 'unavailable';
+  readonly remainingStopsCount: number;
+  readonly remainingMinutesEstimate: number;
+  readonly destinationEtaClock: string;
+  readonly nextStopEtaMinutes: number | null;
+}
+
+/**
+ * Computes flattened live route stops plus current/next/interchange state using either
+ * explicit passenger confirmation or nearest GPS station proximity (honoring underground dropouts).
+ */
+export function matchLiveJourneyProgress(params: {
+  readonly option: JourneyOptionDto;
+  readonly userCoords: GeoPoint | null;
+  readonly manualStationId?: string | null;
+  readonly nowMs?: number;
+}): LiveJourneyMatchState {
+  const { option, userCoords, manualStationId } = params;
+  const nowMs = params.nowMs ?? Date.now();
+  const timelineStops: TrackedRouteStop[] = [];
+  let accumulatedOffset = 0;
+
+  option.legs.forEach((leg, legIndex) => {
+    const nextLeg = option.legs[legIndex + 1];
+    const afterWalkLeg =
+      nextLeg?.mode === 'interchange_walk' ? option.legs[legIndex + 2] : undefined;
+
+    if (leg.mode === 'interchange_walk') {
+      accumulatedOffset += leg.estimatedMinutes;
+      return;
+    }
+
+    const rawStops =
+      leg.stops && leg.stops.length > 0
+        ? leg.stops
+        : [
+            {
+              stationId: leg.fromStationId,
+              name: leg.fromStationName,
+              location: { lat: 0, lng: 0 },
+              cumulativeMinutes: 0,
+              estimatedDwellSeconds: 0,
+              stepFreeAccess: option.stepFreeVerified,
+            },
+            {
+              stationId: leg.toStationId,
+              name: leg.toStationName,
+              location: { lat: 0, lng: 0 },
+              cumulativeMinutes: leg.estimatedMinutes,
+              estimatedDwellSeconds: 25,
+              stepFreeAccess: option.stepFreeVerified,
+            },
+          ];
+
+    rawStops.forEach((stop, stopIdx) => {
+      const isLastInLeg = stopIdx === rawStops.length - 1;
+      const isInterchangeHere = Boolean(isLastInLeg && nextLeg?.mode === 'interchange_walk');
+
+      // Avoid duplicating the transfer station row between consecutive metro legs;
+      // the ending stop of the incoming leg carries the interchange metadata.
+      if (stopIdx === 0 && timelineStops.length > 0) {
+        return;
+      }
+
+      timelineStops.push({
+        key: `${leg.legId}:${stop.stationId}:${stopIdx}`,
+        legIndex,
+        legMode: leg.mode,
+        lineId: leg.lineId,
+        lineName: leg.lineName ?? null,
+        lineColorHex: leg.lineColorHex ?? null,
+        towards: leg.towards ?? leg.toStationName,
+        stationId: stop.stationId,
+        name: stop.name,
+        location: stop.location,
+        cumulativeRouteMinutes: Math.round((accumulatedOffset + stop.cumulativeMinutes) * 10) / 10,
+        estimatedDwellSeconds: stop.estimatedDwellSeconds,
+        gates: stop.gates ?? [],
+        isInterchangeHere,
+        transferToLineId: isInterchangeHere ? (afterWalkLeg?.lineId ?? null) : null,
+        transferToLineName: isInterchangeHere ? (afterWalkLeg?.lineName ?? null) : null,
+        transferToLineColorHex: isInterchangeHere ? (afterWalkLeg?.lineColorHex ?? null) : null,
+        transferToTowards: isInterchangeHere
+          ? (afterWalkLeg?.towards ?? afterWalkLeg?.toStationName ?? null)
+          : null,
+        transferWalkMinutes: isInterchangeHere ? (nextLeg?.estimatedMinutes ?? 3) : 0,
+      });
+    });
+
+    accumulatedOffset += leg.estimatedMinutes;
+  });
+
+  let currentStopIndex: number | null = null;
+  let distanceToCurrentMeters: number | null = null;
+  let inferenceConfidence: 'user_confirmed' | 'estimated' | 'unavailable' = 'unavailable';
+
+  if (manualStationId) {
+    const manualIdx = timelineStops.findIndex((s) => s.stationId === manualStationId);
+    if (manualIdx >= 0) {
+      currentStopIndex = manualIdx;
+      inferenceConfidence = 'user_confirmed';
+      const target = timelineStops[manualIdx];
+      if (target && userCoords && (target.location.lat !== 0 || target.location.lng !== 0)) {
+        distanceToCurrentMeters = Math.round(haversineDistanceMeters(userCoords, target.location));
+      }
+    }
+  }
+
+  if (currentStopIndex === null && userCoords) {
+    let bestIdx = -1;
+    let bestDist = Number.POSITIVE_INFINITY;
+    timelineStops.forEach((st, idx) => {
+      if (st.location.lat === 0 && st.location.lng === 0) return;
+      const dist = haversineDistanceMeters(userCoords, st.location);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestIdx = idx;
+      }
+    });
+    if (bestIdx >= 0 && bestDist <= 2500) {
+      currentStopIndex = bestIdx;
+      distanceToCurrentMeters = Math.round(bestDist);
+      inferenceConfidence = 'estimated';
+    }
+  }
+
+  const resolvedIndex = currentStopIndex ?? 0;
+  const currentStop = currentStopIndex !== null ? (timelineStops[currentStopIndex] ?? null) : null;
+  const nextStop =
+    currentStopIndex !== null
+      ? (timelineStops[currentStopIndex + 1] ?? null)
+      : (timelineStops[1] ?? null);
+
+  const upcomingInterchange =
+    timelineStops.slice(resolvedIndex).find((s) => s.isInterchangeHere) ?? null;
+
+  const upcomingInterchangeIdx = upcomingInterchange
+    ? timelineStops.findIndex((s) => s.key === upcomingInterchange.key)
+    : -1;
+
+  const isApproachingInterchange =
+    currentStopIndex !== null &&
+    upcomingInterchangeIdx >= 0 &&
+    upcomingInterchangeIdx - currentStopIndex <= 1 &&
+    (upcomingInterchangeIdx === currentStopIndex ||
+      (distanceToCurrentMeters !== null && distanceToCurrentMeters <= 450));
+
+  const remainingStopsCount = Math.max(0, timelineStops.length - 1 - (currentStopIndex ?? 0));
+  const completedMinutes = currentStop?.cumulativeRouteMinutes ?? 0;
+  const remainingMinutesEstimate = Math.max(
+    0,
+    Math.round((option.totalEstimatedMinutes - completedMinutes) * 10) / 10,
+  );
+  const etaDate = new Date(nowMs + remainingMinutesEstimate * 60_000);
+  const hours = etaDate.getHours();
+  const mins = etaDate.getMinutes();
+  const ampm = hours >= 12 ? 'PM' : 'AM';
+  const h12 = hours % 12 === 0 ? 12 : hours % 12;
+  const destinationEtaClock = `${String(h12).padStart(2, '0')}:${String(mins).padStart(2, '0')} ${ampm}`;
+
+  const nextStopEtaMinutes =
+    nextStop && currentStop
+      ? Math.max(
+          1,
+          Math.round((nextStop.cumulativeRouteMinutes - currentStop.cumulativeRouteMinutes) * 10) /
+            10,
+        )
+      : nextStop
+        ? nextStop.cumulativeRouteMinutes
+        : null;
+
+  return {
+    timelineStops,
+    currentStopIndex,
+    currentStop,
+    nextStop,
+    upcomingInterchange,
+    isApproachingInterchange,
+    distanceToCurrentMeters,
+    inferenceConfidence,
+    remainingStopsCount,
+    remainingMinutesEstimate,
+    destinationEtaClock,
+    nextStopEtaMinutes,
+  };
+}
+
+export type StopProgressStatus = 'reached' | 'current' | 'upcoming';
+
+export interface RouteStopProgressLookup {
+  readonly hasTrackedPosition: boolean;
+  readonly getStopStatus: (legIndex: number, stationId: string) => StopProgressStatus;
+  readonly getLegBannerStatus: (legIndex: number) => StopProgressStatus;
+}
+
+/**
+ * Resolves whether each stop and interchange leg along a journey has been
+ * reached (rendered in the line's official color), is active, or is still
+ * ahead/unreached (rendered in grey).
+ */
+export function computeRouteStopStatuses(
+  option: JourneyOptionDto,
+  currentStationId: string | null | undefined,
+): RouteStopProgressLookup {
+  const orderedStationIds: string[] = [];
+  for (const leg of option.legs) {
+    if (leg.mode !== 'metro') continue;
+    const stops = leg.stops ?? [];
+    if (stops.length > 0) {
+      for (const s of stops) {
+        if (orderedStationIds[orderedStationIds.length - 1] !== s.stationId) {
+          orderedStationIds.push(s.stationId);
+        }
+      }
+    } else {
+      if (orderedStationIds[orderedStationIds.length - 1] !== leg.fromStationId) {
+        orderedStationIds.push(leg.fromStationId);
+      }
+      if (orderedStationIds[orderedStationIds.length - 1] !== leg.toStationId) {
+        orderedStationIds.push(leg.toStationId);
+      }
+    }
+  }
+
+  const currentIdx = currentStationId ? orderedStationIds.indexOf(currentStationId) : -1;
+  const hasTrackedPosition = currentIdx >= 0;
+
+  const stopOrderByStationId = new Map<string, number>();
+  orderedStationIds.forEach((id, idx) => {
+    stopOrderByStationId.set(id, idx);
+  });
+
+  return {
+    hasTrackedPosition,
+    getStopStatus(legIndex: number, stationId: string): StopProgressStatus {
+      if (!hasTrackedPosition) return 'upcoming';
+      const idx = stopOrderByStationId.get(stationId) ?? -1;
+      if (idx < 0) return 'upcoming';
+      // Keep the shared transfer station highlighted cleanly for both touching legs
+      void legIndex;
+      if (idx < currentIdx) return 'reached';
+      if (idx === currentIdx) return 'current';
+      return 'upcoming';
+    },
+    getLegBannerStatus(legIndex: number): StopProgressStatus {
+      if (!hasTrackedPosition) return 'upcoming';
+      const leg = option.legs[legIndex];
+      if (!leg) return 'upcoming';
+      const firstStopId = leg.stops?.[0]?.stationId ?? leg.fromStationId;
+      const lastStopId =
+        leg.stops && leg.stops.length > 0
+          ? (leg.stops[leg.stops.length - 1]?.stationId ?? leg.toStationId)
+          : leg.toStationId;
+      const startIdx = stopOrderByStationId.get(firstStopId) ?? -1;
+      const endIdx = stopOrderByStationId.get(lastStopId) ?? -1;
+      if (startIdx < 0) return 'upcoming';
+      if (endIdx >= 0 && currentIdx > endIdx) return 'reached';
+      if (currentIdx >= startIdx) return 'current';
+      return 'upcoming';
+    },
+  };
+}
