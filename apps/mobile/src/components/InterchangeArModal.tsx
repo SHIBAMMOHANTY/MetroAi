@@ -32,7 +32,9 @@ import {
   formatDistanceCompact,
   getLineBadgeStyle,
   haversineDistanceMeters,
+  matchLiveJourneyProgress,
   shiftGeoCenterByPixels,
+  type TrackedRouteStop,
 } from '../features/journey/route-helpers';
 import { useStationSchedule } from '../features/stations/useStationSchedule';
 import { createDefaultApiClient } from '../services/api-client';
@@ -86,6 +88,9 @@ export function InterchangeArModal({
   const requireStepFree = useSessionStore((s) => s.requireStepFree);
   const lastKnownCoords = useSessionStore((s) => s.lastKnownCoords);
   const setLastKnownCoords = useSessionStore((s) => s.setLastKnownCoords);
+  const activeJourneyOption = useSessionStore((s) => s.activeJourneyOption);
+  const selectedRouteOption = useSessionStore((s) => s.selectedRouteOption);
+  const userConfirmedStationId = useSessionStore((s) => s.userConfirmedStationId);
   const [cameraPermission, requestCameraPermission] = useCameraPermissions();
   const [viewMode, setViewMode] = useState<'2d' | 'ar'>('2d');
   const [guideMode, setGuideMode] = useState<IndoorGuideMode>('transfer_or_exit');
@@ -96,12 +101,13 @@ export function InterchangeArModal({
   const [mapIs3D, setMapIs3D] = useState(false);
   const [mapLayerStreet, setMapLayerStreet] = useState(true);
   const [heroMapWidth, setHeroMapWidth] = useState(390);
-  const [liveZoom, setLiveZoom] = useState(17);
+  const [liveZoom, setLiveZoom] = useState(14);
   const [streetPanCenter, setStreetPanCenter] = useState<LatLngPoint | null>(null);
   const [mapPan, setMapPan] = useState({ x: 0, y: 0 });
   const [mapScale, setMapScale] = useState(1);
   const [walkStartCoords, setWalkStartCoords] = useState<LatLngPoint | null>(null);
   const [walkTrail, setWalkTrail] = useState<LatLngPoint[]>([]);
+  const [manualStartUnlocked, setManualStartUnlocked] = useState(false);
   const lastOffRouteVoiceAtRef = useRef(0);
 
   const mapGestureRef = useRef({
@@ -310,10 +316,17 @@ export function InterchangeArModal({
     setMapLayerStreet(true);
     setMapIs3D(false);
     setStreetPanCenter(null);
-    setLiveZoom(17);
+    setManualStartUnlocked(false);
+    const seed = lastKnownCoords ? { lat: lastKnownCoords.lat, lng: lastKnownCoords.lng } : null;
+    const distFromTarget =
+      seed &&
+      target?.stationLocation &&
+      (target.stationLocation.lat !== 0 || target.stationLocation.lng !== 0)
+        ? haversineDistanceMeters(seed, target.stationLocation)
+        : 0;
+    setLiveZoom(distFromTarget > 650 ? 14 : 17);
     setMapPan({ x: 0, y: 0 });
     setMapScale(1);
-    const seed = lastKnownCoords ? { lat: lastKnownCoords.lat, lng: lastKnownCoords.lng } : null;
     setWalkStartCoords(seed);
     setWalkTrail(seed ? [seed] : []);
   }, [visible, target?.stationName, target?.stationId]);
@@ -396,9 +409,89 @@ export function InterchangeArModal({
     [locale, voiceEnabled],
   );
 
-  // Continuous turn-by-turn voice narration while navigating indoors
+  const currentGeoPoint: LatLngPoint | null = useMemo(
+    () => (lastKnownCoords ? { lat: lastKnownCoords.lat, lng: lastKnownCoords.lng } : null),
+    [lastKnownCoords],
+  );
+
+  const validDestPoint: LatLngPoint | null = useMemo(
+    () =>
+      target?.stationLocation &&
+      (target.stationLocation.lat !== 0 || target.stationLocation.lng !== 0)
+        ? target.stationLocation
+        : null,
+    [target?.stationLocation],
+  );
+
+  const metroApproach = useMemo(() => {
+    const route = activeJourneyOption ?? selectedRouteOption;
+    if (!route || !target) {
+      return {
+        stopsOnApproach: [] as TrackedRouteStop[],
+        stopsLeftCount: 0,
+        etaMinToInterchange: 0,
+        currentStopName: null as string | null,
+      };
+    }
+    const matched = matchLiveJourneyProgress({
+      option: route,
+      userCoords: currentGeoPoint,
+      manualStationId: userConfirmedStationId,
+    });
+    const stops = matched.timelineStops;
+    const needleName = target.stationName.trim().toLowerCase();
+    const targetIdx = stops.findIndex(
+      (s) =>
+        (target.stationId && s.stationId === target.stationId) ||
+        s.name.trim().toLowerCase() === needleName,
+    );
+    const currentIdx = matched.currentStopIndex ?? 0;
+    if (targetIdx > currentIdx) {
+      const slice = stops.slice(currentIdx, targetIdx + 1);
+      const firstCum = slice[0]?.cumulativeRouteMinutes ?? 0;
+      const lastCum = slice[slice.length - 1]?.cumulativeRouteMinutes ?? 0;
+      return {
+        stopsOnApproach: slice,
+        stopsLeftCount: targetIdx - currentIdx,
+        etaMinToInterchange: Math.max(1, lastCum - firstCum),
+        currentStopName: matched.currentStop?.name ?? slice[0]?.name ?? null,
+      };
+    }
+    return {
+      stopsOnApproach: [] as TrackedRouteStop[],
+      stopsLeftCount: 0,
+      etaMinToInterchange: 0,
+      currentStopName: matched.currentStop?.name ?? null,
+    };
+  }, [activeJourneyOption, selectedRouteOption, target, currentGeoPoint, userConfirmedStationId]);
+
+  const liveDistanceToTargetMeters = useMemo(
+    () =>
+      currentGeoPoint && validDestPoint
+        ? Math.round(haversineDistanceMeters(currentGeoPoint, validDestPoint))
+        : null,
+    [currentGeoPoint, validDestPoint],
+  );
+
+  const notYetAtInterchange =
+    !manualStartUnlocked &&
+    ((liveDistanceToTargetMeters !== null && liveDistanceToTargetMeters > 180) ||
+      metroApproach.stopsLeftCount > 0);
+
+  // Continuous turn-by-turn voice narration once at station (or manually started);
+  // while still riding stops before interchange, give one concise stops-left reminder instead.
   useEffect(() => {
     if (!visible || !plan || !voiceEnabled) {
+      return;
+    }
+    if (notYetAtInterchange) {
+      if (metroApproach.stopsLeftCount > 0) {
+        const approachMsg =
+          locale === 'hi'
+            ? `${target?.stationName ?? 'इंटरचेंज'} पहुंचने में अभी ${metroApproach.stopsLeftCount} स्टॉप बाकी हैं। ट्रेन में बैठे रहें, पहुंचने पर प्लेटफॉर्म बदलने का रास्ता शुरू होगा।`
+            : `${metroApproach.stopsLeftCount} ${metroApproach.stopsLeftCount === 1 ? 'stop' : 'stops'} left before ${target?.stationName ?? 'interchange'}. Stay seated until arrival.`;
+        speakGuidance(approachMsg, locale, true);
+      }
       return;
     }
     const current = plan.steps[activeStepIdx];
@@ -420,7 +513,6 @@ export function InterchangeArModal({
       onError: scheduleNextStep,
     });
 
-    // Fallback timed pacing if TTS engine callbacks are unavailable in simulator/headless mode
     const fallbackTimer =
       autoVoiceWalk && activeStepIdx < plan.steps.length - 1
         ? setTimeout(
@@ -435,7 +527,17 @@ export function InterchangeArModal({
       if (advanceTimer) clearTimeout(advanceTimer);
       if (fallbackTimer) clearTimeout(fallbackTimer);
     };
-  }, [visible, plan, activeStepIdx, voiceEnabled, autoVoiceWalk, locale]);
+  }, [
+    visible,
+    plan,
+    activeStepIdx,
+    voiceEnabled,
+    autoVoiceWalk,
+    locale,
+    notYetAtInterchange,
+    metroApproach.stopsLeftCount,
+    target?.stationName,
+  ]);
 
   const refreshManualGpsLock = useCallback(async () => {
     const status = await expoPermissionAdapter.getForegroundLocationStatus();
@@ -448,20 +550,6 @@ export function InterchangeArModal({
       setWalkTrail((prev) => (prev.length === 0 ? [nextPt] : prev));
     }
   }, [setLastKnownCoords]);
-
-  const currentGeoPoint: LatLngPoint | null = useMemo(
-    () => (lastKnownCoords ? { lat: lastKnownCoords.lat, lng: lastKnownCoords.lng } : null),
-    [lastKnownCoords],
-  );
-
-  const validDestPoint: LatLngPoint | null = useMemo(
-    () =>
-      target?.stationLocation &&
-      (target.stationLocation.lat !== 0 || target.stationLocation.lng !== 0)
-        ? target.stationLocation
-        : null,
-    [target?.stationLocation],
-  );
 
   const walkTracking = useMemo(
     () =>
@@ -537,15 +625,17 @@ export function InterchangeArModal({
   const liftNodePt = plan.nodes[1] ?? { x: 145, y: 86 };
   const stairsNodePt = plan.nodes[2] ?? { x: 215, y: 120 };
 
-  const liveStationDistanceMeters =
-    currentGeoPoint && validDestPoint
-      ? Math.round(haversineDistanceMeters(currentGeoPoint, validDestPoint))
-      : null;
+  const liveStationDistanceMeters = liveDistanceToTargetMeters;
+
+  const approachStopGeo = metroApproach.stopsOnApproach
+    .filter((s) => s.location.lat !== 0 || s.location.lng !== 0)
+    .map((s) => s.location);
 
   const streetPointsInput: (LatLngPoint | null)[] = [
     walkStartCoords ?? currentGeoPoint,
     currentGeoPoint,
     validDestPoint,
+    ...approachStopGeo,
     ...walkTrail,
   ];
   const mapCenter = streetPanCenter ?? currentGeoPoint ?? validDestPoint ?? null;
@@ -560,17 +650,34 @@ export function InterchangeArModal({
   const streetStartPt = interchangeSlippy.points[0] ?? null;
   const streetYouPt = interchangeSlippy.points[1] ?? null;
   const streetDestPt = interchangeSlippy.points[2] ?? null;
+  const approachStopCount = approachStopGeo.length;
+  const streetApproachStopPts = interchangeSlippy.points
+    .slice(3, 3 + approachStopCount)
+    .map((pt, idx) => ({
+      stop: metroApproach.stopsOnApproach[idx],
+      point: pt,
+    }))
+    .filter(
+      (
+        entry,
+      ): entry is {
+        readonly stop: TrackedRouteStop;
+        readonly point: { readonly x: number; readonly y: number };
+      } => Boolean(entry.stop && entry.point),
+    );
   const streetTrailPts = interchangeSlippy.points
-    .slice(3)
+    .slice(3 + approachStopCount)
     .filter((pt): pt is { readonly x: number; readonly y: number } => pt !== null);
   const walkedGeoPolyline =
     streetStartPt && streetYouPt
       ? [streetStartPt, ...streetTrailPts, streetYouPt].map((p) => `${p.x},${p.y}`).join(' ')
       : '';
-  const remainingGeoPolyline =
-    streetYouPt && streetDestPt
-      ? `${streetYouPt.x},${streetYouPt.y} ${streetDestPt.x},${streetDestPt.y}`
-      : '';
+  const approachGeoPolyline =
+    streetApproachStopPts.length >= 2
+      ? streetApproachStopPts.map((p) => `${p.point.x},${p.point.y}`).join(' ')
+      : streetYouPt && streetDestPt
+        ? `${streetYouPt.x},${streetYouPt.y} ${streetDestPt.x},${streetDestPt.y}`
+        : '';
 
   return (
     <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
@@ -735,7 +842,7 @@ export function InterchangeArModal({
                       />
                     ))}
 
-                    {/* REAL GPS STREET TRACKING: GREY WALKED TRAIL + ROYAL BLUE REST PATH */}
+                    {/* REAL GPS + METRO APPROACH TRACK: GREY WALKED TRAIL + LINE/BLUE REST PATH */}
                     <Svg
                       width={heroMapWidth}
                       height={256}
@@ -743,24 +850,66 @@ export function InterchangeArModal({
                       style={StyleSheet.absoluteFill}
                       pointerEvents="none"
                     >
-                      {remainingGeoPolyline ? (
+                      {approachGeoPolyline ? (
                         <>
                           <Polyline
-                            points={remainingGeoPolyline}
+                            points={approachGeoPolyline}
                             fill="none"
                             stroke="#FFFFFF"
                             strokeWidth="10"
                             strokeLinecap="round"
+                            strokeLinejoin="round"
                           />
                           <Polyline
-                            points={remainingGeoPolyline}
+                            points={approachGeoPolyline}
                             fill="none"
-                            stroke={walkTracking.status === 'off_route' ? '#EF4444' : '#2563EB'}
+                            stroke={
+                              walkTracking.status === 'off_route'
+                                ? '#EF4444'
+                                : streetApproachStopPts.length >= 2
+                                  ? fromStyle.stripe
+                                  : '#2563EB'
+                            }
                             strokeWidth="6"
                             strokeLinecap="round"
+                            strokeLinejoin="round"
                           />
                         </>
                       ) : null}
+
+                      {streetApproachStopPts.map(({ stop, point }, idx) => {
+                        const isLast = idx === streetApproachStopPts.length - 1;
+                        return (
+                          <G key={stop.key}>
+                            <Circle
+                              cx={point.x}
+                              cy={point.y}
+                              r={isLast ? '7.5' : '5.5'}
+                              fill={idx === 0 ? '#64748B' : isLast ? activeColor : '#FFFFFF'}
+                              stroke={isLast ? '#FFFFFF' : fromStyle.stripe}
+                              strokeWidth="2.5"
+                            />
+                            <Rect
+                              x={Math.max(6, Math.min(heroMapWidth - 96, point.x - 45))}
+                              y={point.y < 36 ? point.y + 10 : point.y - 24}
+                              width="90"
+                              height="15"
+                              rx="7"
+                              fill="rgba(15,23,42,0.86)"
+                            />
+                            <SvgText
+                              x={Math.max(51, Math.min(heroMapWidth - 51, point.x))}
+                              y={point.y < 36 ? point.y + 20.5 : point.y - 13.5}
+                              fontSize="8"
+                              fontWeight="800"
+                              fill="#FFFFFF"
+                              textAnchor="middle"
+                            >
+                              {stop.name.slice(0, 15)}
+                            </SvgText>
+                          </G>
+                        );
+                      })}
 
                       {walkedGeoPolyline ? (
                         <>
@@ -1078,7 +1227,9 @@ export function InterchangeArModal({
                   </View>
                   <View style={styles.startPfPill}>
                     <Text style={styles.startPfText}>
-                      {walkTracking.coveredMeters} m walked · {walkTracking.remainingMeters} m rest
+                      {metroApproach.stopsLeftCount > 0
+                        ? `${metroApproach.stopsLeftCount} ${metroApproach.stopsLeftCount === 1 ? 'stop' : 'stops'} left · ~${metroApproach.etaMinToInterchange} min`
+                        : `${walkTracking.coveredMeters} m walked · ${walkTracking.remainingMeters} m rest`}
                     </Text>
                   </View>
                 </View>
@@ -1322,6 +1473,74 @@ export function InterchangeArModal({
               </View>
             </View>
 
+            {/* METRO STOPS REMAINING CARD WHEN USER HAS NOT YET REACHED THIS INTERCHANGE */}
+            {metroApproach.stopsLeftCount > 0 ? (
+              <View
+                style={[
+                  styles.approachStopsCard,
+                  {
+                    backgroundColor: colors.chipSurface,
+                    borderColor: fromStyle.stripe,
+                  },
+                ]}
+              >
+                <View style={styles.approachHeaderRow}>
+                  <View style={[styles.approachBadge, { backgroundColor: fromStyle.stripe }]}>
+                    <Text style={styles.approachBadgeText}>
+                      {metroApproach.stopsLeftCount}{' '}
+                      {metroApproach.stopsLeftCount === 1 ? 'Stop Left' : 'Stops Left'}
+                    </Text>
+                  </View>
+                  <Text style={[styles.approachTitle, { color: colors.textPrimary }]}>
+                    Stay on {fromStyle.label} to {target.stationName}
+                  </Text>
+                  <Text style={[styles.approachEta, { color: colors.textSecondary }]}>
+                    ~{metroApproach.etaMinToInterchange} min
+                  </Text>
+                </View>
+
+                <View style={styles.approachStopsList}>
+                  {metroApproach.stopsOnApproach.map((s, idx) => {
+                    const isFirst = idx === 0;
+                    const isLast = idx === metroApproach.stopsOnApproach.length - 1;
+                    return (
+                      <View key={s.key} style={styles.approachStopChipRow}>
+                        <View
+                          style={[
+                            styles.approachStopDot,
+                            {
+                              backgroundColor: isFirst
+                                ? '#2563EB'
+                                : isLast
+                                  ? activeColor
+                                  : fromStyle.stripe,
+                            },
+                          ]}
+                        />
+                        <Text
+                          numberOfLines={1}
+                          style={[
+                            styles.approachStopName,
+                            {
+                              color: isFirst || isLast ? colors.textPrimary : colors.textSecondary,
+                              fontWeight: isFirst || isLast ? '800' : '600',
+                            },
+                          ]}
+                        >
+                          {s.name}
+                          {isFirst
+                            ? ' (You now)'
+                            : isLast
+                              ? ` → Change to ${toStyle.label} (${toPlatformText})`
+                              : ''}
+                        </Text>
+                      </View>
+                    );
+                  })}
+                </View>
+              </View>
+            ) : null}
+
             {/* LIVE COVERED (GREY) VS REST (BLUE) + RIGHT DIRECTION TRACKER */}
             <View
               style={[
@@ -1422,7 +1641,9 @@ export function InterchangeArModal({
                 <Text style={[styles.stepsSectionTitle, { color: colors.textPrimary }]}>
                   Route Steps{' '}
                   <Text style={[styles.stepsSectionSub, { color: colors.textSecondary }]}>
-                    (Inside Station)
+                    {notYetAtInterchange
+                      ? `(Preview at ${target.stationName})`
+                      : '(Inside Station · Live)'}
                   </Text>
                 </Text>
 
@@ -1599,6 +1820,7 @@ export function InterchangeArModal({
             accessibilityRole="button"
             accessibilityLabel="Start Navigation"
             onPress={() => {
+              setManualStartUnlocked(true);
               setAutoVoiceWalk(true);
               if (!voiceEnabled) onToggleVoice();
               setActiveStepIdx(0);
@@ -1607,7 +1829,7 @@ export function InterchangeArModal({
                 setWalkTrail([currentGeoPoint]);
               }
               setStreetPanCenter(null);
-              setLiveZoom(17);
+              setLiveZoom(notYetAtInterchange ? 14 : 17);
               speakGuidance(
                 plan.steps[0] ? getStepTextByLocale(plan.steps[0], locale).voice : '',
                 locale,
@@ -2039,6 +2261,55 @@ const styles = StyleSheet.create({
     fontSize: 13.5,
     fontWeight: '800',
     marginTop: 1,
+  },
+  approachStopsCard: {
+    borderWidth: 1.5,
+    borderRadius: 14,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    gap: 8,
+  },
+  approachHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  approachBadge: {
+    borderRadius: radii.pill,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+  },
+  approachBadgeText: {
+    color: '#FFFFFF',
+    fontSize: 10.5,
+    fontWeight: '800',
+  },
+  approachTitle: {
+    flex: 1,
+    fontSize: 12.5,
+    fontWeight: '800',
+  },
+  approachEta: {
+    fontSize: 11.5,
+    fontWeight: '700',
+  },
+  approachStopsList: {
+    gap: 5,
+    paddingLeft: 4,
+  },
+  approachStopChipRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  approachStopDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+  },
+  approachStopName: {
+    fontSize: 12,
+    flex: 1,
   },
   walkTrackerCard: {
     borderWidth: 1,
