@@ -25,6 +25,7 @@ import {
 } from '../src/features/journey/route-helpers';
 import {
   checkBiometricSupport,
+  formatBiometricErrorMessage,
   loginWithBiometrics,
   loginWithCredentials,
   registerCommuterProfile,
@@ -607,6 +608,8 @@ describe('mobile services and state', () => {
       biometrics: faceAndFingerBio,
     });
     expect(lockedAfterDisable.ok).toBe(false);
+    expect(formatBiometricErrorMessage('user_cancel')).toContain('Verification paused');
+    expect(formatBiometricErrorMessage('lockout')).toContain('PIN');
   });
 
   it('buckets minor GPS jitter cleanly and filters prefetched station directory in memory', () => {

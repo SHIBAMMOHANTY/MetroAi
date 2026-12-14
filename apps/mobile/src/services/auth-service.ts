@@ -112,6 +112,26 @@ export const expoSecureStorageAdapter: SecureStorageAdapter = {
   },
 };
 
+export function formatBiometricErrorMessage(rawError?: string): string {
+  const code = (rawError ?? '').trim().toLowerCase();
+  if (!code || code === 'user_cancel' || code === 'system_cancel' || code === 'app_cancel') {
+    return 'Verification paused. Tap below to unlock or enter your PIN.';
+  }
+  if (code === 'user_fallback') {
+    return 'Enter your PIN or password to continue.';
+  }
+  if (code === 'lockout' || code === 'lockout_permanent') {
+    return 'Too many attempts. Use your PIN or password below to unlock.';
+  }
+  if (code === 'not_enrolled' || code === 'passcode_not_set') {
+    return 'No Face ID or Fingerprint enrolled on device. Use your PIN below.';
+  }
+  if (code === 'authentication_failed') {
+    return 'Could not recognize face or fingerprint. Try again or use PIN.';
+  }
+  return rawError ?? 'Biometric verification unavailable. Use your PIN.';
+}
+
 export const expoBiometricAdapter: BiometricAuthAdapter = {
   async hasHardware(): Promise<boolean> {
     try {
@@ -177,7 +197,7 @@ export const expoBiometricAdapter: BiometricAuthAdapter = {
       });
       return res.success
         ? { success: true }
-        : { success: false, error: res.error ?? 'Authentication cancelled.' };
+        : { success: false, error: formatBiometricErrorMessage(res.error) };
     } catch {
       return { success: false, error: 'Biometric prompt could not start.' };
     }
@@ -407,7 +427,7 @@ export async function loginWithBiometrics(
 
   const res = await biometrics.authenticate(`Unlock MetroAI as ${stored.fullName}`);
   if (!res.success) {
-    return { ok: false, message: res.error ?? 'Biometric verification failed.' };
+    return { ok: false, message: formatBiometricErrorMessage(res.error) };
   }
 
   await setAuthSessionActive(true, storage);

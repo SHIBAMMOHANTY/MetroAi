@@ -18,9 +18,9 @@ import {
   type BiometricCapabilities,
 } from '../services/auth-service';
 import { useSessionStore } from '../state/session-store';
-import { useThemeColors } from '../theme/ThemeProvider';
+import { useIsDarkMode, useThemeColors } from '../theme/ThemeProvider';
 import { radii, spacing, typography } from '../theme/tokens';
-import { MetroAiLogoMark } from './MetroAiLogo';
+import { MetroAiLogoBadge } from './MetroAiLogo';
 
 /**
  * Keeps the user's logged-in session intact across app closes while prompting
@@ -28,6 +28,7 @@ import { MetroAiLogoMark } from './MetroAiLogo';
  */
 export function BiometricAppLockOverlay({ enabled }: { readonly enabled: boolean }) {
   const colors = useThemeColors();
+  const isDark = useIsDarkMode();
   const authUser = useSessionStore((s) => s.authUser);
   const authLockPending = useSessionStore((s) => s.authLockPending);
   const unlockAuthSession = useSessionStore((s) => s.unlockAuthSession);
@@ -35,22 +36,25 @@ export function BiometricAppLockOverlay({ enabled }: { readonly enabled: boolean
 
   const [bioCaps, setBioCaps] = useState<BiometricCapabilities | null>(null);
   const [showPinFallback, setShowPinFallback] = useState(false);
+  const [pinVisible, setPinVisible] = useState(false);
   const [pin, setPin] = useState('');
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [noticeMsg, setNoticeMsg] = useState<string | null>(null);
+  const [isHardError, setIsHardError] = useState(false);
   const [busy, setBusy] = useState(false);
   const autoPromptedRef = useRef(false);
 
   const isLocked = enabled && authUser !== null && authLockPending;
 
   const triggerBiometricPrompt = useCallback(async () => {
-    setErrorMsg(null);
+    setNoticeMsg(null);
+    setIsHardError(false);
     setBusy(true);
     try {
       const caps = await checkBiometricSupport();
       setBioCaps(caps);
       if (!caps.supported || !caps.enrolled) {
         setShowPinFallback(true);
-        setErrorMsg('No Face ID or Fingerprint enrolled on device. Enter your PIN to unlock.');
+        setNoticeMsg('No Face ID or Fingerprint enrolled on device. Enter your PIN to unlock.');
         return;
       }
       const res = await loginWithBiometrics();
@@ -58,7 +62,9 @@ export function BiometricAppLockOverlay({ enabled }: { readonly enabled: boolean
         unlockAuthSession();
         return;
       }
-      setErrorMsg(res.message);
+      const cancelled = res.message.toLowerCase().includes('paused');
+      setIsHardError(!cancelled);
+      setNoticeMsg(res.message);
     } finally {
       setBusy(false);
     }
@@ -68,7 +74,8 @@ export function BiometricAppLockOverlay({ enabled }: { readonly enabled: boolean
     if (!isLocked) {
       autoPromptedRef.current = false;
       setPin('');
-      setErrorMsg(null);
+      setNoticeMsg(null);
+      setIsHardError(false);
       setShowPinFallback(false);
       return;
     }
@@ -81,10 +88,12 @@ export function BiometricAppLockOverlay({ enabled }: { readonly enabled: boolean
   const handlePinUnlock = async () => {
     if (!authUser) return;
     if (pin.trim().length < 4) {
-      setErrorMsg('Enter your 4+ character PIN or password.');
+      setIsHardError(true);
+      setNoticeMsg('Enter your 4+ character PIN or password.');
       return;
     }
-    setErrorMsg(null);
+    setNoticeMsg(null);
+    setIsHardError(false);
     setBusy(true);
     try {
       const res = await loginWithCredentials({
@@ -92,7 +101,8 @@ export function BiometricAppLockOverlay({ enabled }: { readonly enabled: boolean
         password: pin,
       });
       if (!res.ok) {
-        setErrorMsg(res.message);
+        setIsHardError(true);
+        setNoticeMsg(res.message);
         return;
       }
       setPin('');
@@ -106,35 +116,115 @@ export function BiometricAppLockOverlay({ enabled }: { readonly enabled: boolean
     return null;
   }
 
+  const firstName = authUser.fullName.trim().split(' ')[0] || 'Commuter';
+  const initials = authUser.fullName
+    .trim()
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((p) => p[0]?.toUpperCase() ?? '')
+    .join('');
+
   return (
     <View style={[StyleSheet.absoluteFill, styles.overlayRoot]}>
       <LinearGradient
-        colors={['#0A47C2', '#1D4ED8', '#0F1B33']}
+        colors={isDark ? ['#09090B', '#111827', '#09090B'] : ['#F8FAFC', '#EFF4FB', '#F1F5F9']}
         start={{ x: 0, y: 0 }}
         end={{ x: 1, y: 1 }}
         style={StyleSheet.absoluteFill}
       />
       <SafeAreaView style={styles.safe} edges={['top', 'bottom']}>
+        <View style={styles.brandTopHeader}>
+          <MetroAiLogoBadge size={42} />
+          <View>
+            <Text style={[styles.brandName, { color: colors.textPrimary }]}>MetroAI</Text>
+            <Text style={[styles.brandSub, { color: colors.textSecondary }]}>
+              Protected Commuter Session
+            </Text>
+          </View>
+        </View>
+
         <KeyboardAvoidingView
           behavior={Platform.OS === 'ios' ? 'padding' : undefined}
           style={styles.centerWrap}
         >
-          <View style={[styles.card, { backgroundColor: colors.surface }]}>
-            <MetroAiLogoMark size={56} />
+          <View
+            style={[
+              styles.card,
+              {
+                backgroundColor: colors.surface,
+                borderColor: colors.border,
+              },
+            ]}
+          >
+            {/* AVATAR RING + VERIFIED BIOMETRIC BADGE */}
+            <View style={styles.avatarStack}>
+              <View
+                style={[
+                  styles.avatarCircle,
+                  {
+                    backgroundColor: isDark ? '#1E293B' : '#EFF6FF',
+                    borderColor: isDark ? '#334155' : '#BFDBFE',
+                  },
+                ]}
+              >
+                <Text style={[styles.avatarInitials, { color: colors.accent }]}>
+                  {initials || 'M'}
+                </Text>
+              </View>
+              <View style={[styles.shieldCorner, { borderColor: colors.surface }]}>
+                <Ionicons
+                  name={bioCaps?.hasFace ? 'scan' : 'finger-print'}
+                  size={13}
+                  color="#FFFFFF"
+                />
+              </View>
+            </View>
+
             <Text style={[styles.title, { color: colors.textPrimary }]}>
-              Welcome back, {authUser.fullName.split(' ')[0]}
+              Welcome back, {firstName}
             </Text>
+            <View
+              style={[
+                styles.contactChip,
+                { backgroundColor: colors.chipSurface, borderColor: colors.border },
+              ]}
+            >
+              <Ionicons name="lock-closed" size={12} color={colors.textSecondary} />
+              <Text numberOfLines={1} style={[styles.contactText, { color: colors.textSecondary }]}>
+                {authUser.contact}
+              </Text>
+            </View>
+
             <Text style={[typography.caption, styles.subtitle, { color: colors.textSecondary }]}>
-              Verify {bioCaps?.label ?? 'Face ID or Fingerprint'} to continue to your MetroAI
-              account
+              Verify {bioCaps?.label ?? 'Face ID or Fingerprint'} to continue to your journeys and
+              metro pass.
             </Text>
 
-            {errorMsg ? (
-              <View style={[styles.errorBox, { backgroundColor: colors.dangerBg }]}>
+            {noticeMsg ? (
+              <View
+                style={[
+                  styles.noticeBox,
+                  {
+                    backgroundColor: isHardError ? colors.dangerBg : isDark ? '#1E293B' : '#F1F5F9',
+                    borderColor: isHardError ? '#FCA5A5' : colors.border,
+                  },
+                ]}
+              >
+                <Ionicons
+                  name={isHardError ? 'alert-circle-outline' : 'information-circle-outline'}
+                  size={15}
+                  color={isHardError ? colors.dangerText : colors.textSecondary}
+                />
                 <Text
-                  style={[typography.caption, { color: colors.dangerText, textAlign: 'center' }]}
+                  style={[
+                    typography.caption,
+                    {
+                      color: isHardError ? colors.dangerText : colors.textSecondary,
+                      flex: 1,
+                    },
+                  ]}
                 >
-                  {errorMsg}
+                  {noticeMsg}
                 </Text>
               </View>
             ) : null}
@@ -143,11 +233,11 @@ export function BiometricAppLockOverlay({ enabled }: { readonly enabled: boolean
               accessibilityRole="button"
               disabled={busy}
               onPress={() => void triggerBiometricPrompt()}
-              style={[styles.primaryBtn, { backgroundColor: colors.accent }]}
+              style={[styles.primaryBtn, { backgroundColor: isDark ? '#2563EB' : '#0F172A' }]}
             >
               <Ionicons
                 name={bioCaps?.hasFace ? 'scan-outline' : 'finger-print'}
-                size={20}
+                size={19}
                 color="#FFFFFF"
               />
               <Text style={styles.primaryBtnText}>
@@ -157,24 +247,44 @@ export function BiometricAppLockOverlay({ enabled }: { readonly enabled: boolean
 
             {showPinFallback ? (
               <View style={styles.pinBox}>
-                <TextInput
-                  placeholder="Enter your PIN / password"
-                  placeholderTextColor={colors.textSecondary}
-                  secureTextEntry
-                  value={pin}
-                  onChangeText={setPin}
+                <View
                   style={[
-                    styles.pinInput,
-                    { borderColor: colors.border, color: colors.textPrimary },
+                    styles.pinInputWrap,
+                    { borderColor: colors.border, backgroundColor: colors.chipSurface },
                   ]}
-                />
+                >
+                  <TextInput
+                    placeholder="Enter PIN or password"
+                    placeholderTextColor={colors.textSecondary}
+                    secureTextEntry={!pinVisible}
+                    value={pin}
+                    onChangeText={setPin}
+                    style={[styles.pinInputField, { color: colors.textPrimary }]}
+                  />
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={pinVisible ? 'Hide PIN' : 'Show PIN'}
+                    onPress={() => setPinVisible((v) => !v)}
+                    hitSlop={8}
+                  >
+                    <Ionicons
+                      name={pinVisible ? 'eye-off-outline' : 'eye-outline'}
+                      size={18}
+                      color={colors.textSecondary}
+                    />
+                  </Pressable>
+                </View>
+
                 <Pressable
                   accessibilityRole="button"
                   disabled={busy}
                   onPress={() => void handlePinUnlock()}
-                  style={[styles.secondaryBtn, { borderColor: colors.accent }]}
+                  style={[
+                    styles.secondaryBtn,
+                    { borderColor: colors.border, backgroundColor: colors.surface },
+                  ]}
                 >
-                  <Text style={[styles.secondaryBtnText, { color: colors.accent }]}>
+                  <Text style={[styles.secondaryBtnText, { color: colors.textPrimary }]}>
                     Unlock with PIN
                   </Text>
                 </Pressable>
@@ -183,13 +293,19 @@ export function BiometricAppLockOverlay({ enabled }: { readonly enabled: boolean
               <Pressable
                 accessibilityRole="button"
                 onPress={() => setShowPinFallback(true)}
-                style={styles.linkBtn}
+                style={[
+                  styles.secondaryBtn,
+                  { borderColor: colors.border, backgroundColor: colors.chipSurface },
+                ]}
               >
-                <Text style={[typography.caption, { color: colors.accent, fontWeight: '700' }]}>
-                  Use PIN / Password instead
+                <Ionicons name="keypad-outline" size={16} color={colors.textPrimary} />
+                <Text style={[styles.secondaryBtnText, { color: colors.textPrimary }]}>
+                  Use PIN / Password
                 </Text>
               </Pressable>
             )}
+
+            <View style={styles.footerDivider} />
 
             <Pressable
               accessibilityRole="button"
@@ -215,6 +331,22 @@ const styles = StyleSheet.create({
     flex: 1,
     paddingHorizontal: spacing.lg,
   },
+  brandTopHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 10,
+    paddingTop: spacing.lg,
+  },
+  brandName: {
+    fontSize: 18,
+    fontWeight: '800',
+    letterSpacing: -0.3,
+  },
+  brandSub: {
+    fontSize: 11.5,
+    fontWeight: '600',
+  },
   centerWrap: {
     flex: 1,
     justifyContent: 'center',
@@ -222,36 +354,85 @@ const styles = StyleSheet.create({
   },
   card: {
     width: '100%',
-    maxWidth: 380,
-    borderRadius: radii.lg + 4,
-    padding: spacing.lg,
+    maxWidth: 384,
+    borderRadius: 28,
+    borderWidth: 1,
+    paddingHorizontal: spacing.lg,
+    paddingVertical: spacing.lg + 4,
     alignItems: 'center',
-    gap: spacing.sm + 2,
-    shadowColor: '#0F1B33',
-    shadowOffset: { width: 0, height: 14 },
-    shadowOpacity: 0.22,
+    gap: 11,
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 12 },
+    shadowOpacity: 0.08,
     shadowRadius: 24,
-    elevation: 10,
+    elevation: 6,
+  },
+  avatarStack: {
+    position: 'relative',
+    marginBottom: 2,
+  },
+  avatarCircle: {
+    width: 68,
+    height: 68,
+    borderRadius: 34,
+    borderWidth: 2,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  avatarInitials: {
+    fontSize: 24,
+    fontWeight: '800',
+  },
+  shieldCorner: {
+    position: 'absolute',
+    right: -2,
+    bottom: -2,
+    width: 26,
+    height: 26,
+    borderRadius: 13,
+    backgroundColor: '#16A34A',
+    borderWidth: 2.5,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   title: {
-    fontSize: 20,
+    fontSize: 21,
     fontWeight: '800',
-    marginTop: 4,
+    letterSpacing: -0.3,
     textAlign: 'center',
+  },
+  contactChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    borderWidth: 1,
+    borderRadius: radii.pill,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+  },
+  contactText: {
+    fontSize: 11.5,
+    fontWeight: '600',
   },
   subtitle: {
     textAlign: 'center',
     lineHeight: 18,
+    paddingHorizontal: 4,
   },
-  errorBox: {
+  noticeBox: {
     width: '100%',
-    borderRadius: radii.md,
-    padding: spacing.sm,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    borderWidth: 1,
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
   },
   primaryBtn: {
     width: '100%',
-    minHeight: 48,
-    borderRadius: radii.pill,
+    minHeight: 50,
+    borderRadius: 16,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
@@ -260,35 +441,50 @@ const styles = StyleSheet.create({
   },
   primaryBtnText: {
     color: '#FFFFFF',
-    fontSize: 15,
+    fontSize: 14.5,
     fontWeight: '800',
   },
   pinBox: {
     width: '100%',
     gap: spacing.sm,
-    marginTop: 4,
+    marginTop: 2,
   },
-  pinInput: {
+  pinInputWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
     borderWidth: 1,
-    borderRadius: radii.md,
-    paddingHorizontal: spacing.md,
-    paddingVertical: 11,
+    borderRadius: 14,
+    paddingHorizontal: 14,
+    minHeight: 46,
+    gap: 8,
+  },
+  pinInputField: {
+    flex: 1,
     fontSize: 15,
+    paddingVertical: 8,
   },
   secondaryBtn: {
     width: '100%',
-    minHeight: 44,
-    borderRadius: radii.pill,
-    borderWidth: 1.5,
+    minHeight: 46,
+    borderRadius: 16,
+    borderWidth: 1,
+    flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
+    gap: 7,
   },
   secondaryBtnText: {
     fontSize: 14,
-    fontWeight: '800',
+    fontWeight: '700',
+  },
+  footerDivider: {
+    width: '100%',
+    height: 1,
+    backgroundColor: 'rgba(148,163,184,0.2)',
+    marginTop: 4,
   },
   linkBtn: {
     paddingVertical: 6,
-    paddingHorizontal: 12,
+    paddingHorizontal: 14,
   },
 });
