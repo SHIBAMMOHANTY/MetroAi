@@ -18,6 +18,9 @@
     "preview": {
       "distribution": "internal",
       "channel": "preview",
+      "env": {
+        "EXPO_PUBLIC_API_BASE_URL": "https://metro-api.vercel.app"
+      },
       "android": {
         "buildType": "apk"
       },
@@ -28,6 +31,9 @@
     "preview-simulator": {
       "distribution": "internal",
       "channel": "preview",
+      "env": {
+        "EXPO_PUBLIC_API_BASE_URL": "https://metro-api.vercel.app"
+      },
       "ios": {
         "simulator": true
       }
@@ -35,6 +41,9 @@
     "production": {
       "autoIncrement": true,
       "channel": "production",
+      "env": {
+        "EXPO_PUBLIC_API_BASE_URL": "https://metro-api.vercel.app"
+      },
       "android": {
         "buildType": "app-bundle"
       },

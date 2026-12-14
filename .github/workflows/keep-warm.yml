@@ -2,18 +2,17 @@ name: Keep MetroAI API Warm
 
 on:
   schedule:
-    # Ping every 10 minutes to reduce cold starts on Vercel/Render free instances
+    # Ping every 10 minutes to reduce cold starts on Vercel bom1
     - cron: '*/10 * * * *'
   workflow_dispatch:
 
 jobs:
   ping-api:
-    if: ${{ vars.METROAI_API_URL != '' }}
     runs-on: ubuntu-latest
     steps:
-      - name: Warm API health and default city catalog
+      - name: Warm API health and Delhi GTFS cache
         run: |
-          BASE_URL="${{ vars.METROAI_API_URL }}"
+          BASE_URL="${{ vars.METROAI_API_URL || 'https://metro-api.vercel.app' }}"
           BASE_URL="${BASE_URL%/}"
           curl -fsS --max-time 15 "${BASE_URL}/healthz"
           echo ""

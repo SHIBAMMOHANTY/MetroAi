@@ -50,6 +50,8 @@ import { bucketCoords, NEARBY_COORD_BUCKET_STEP } from '../src/utils/geo';
 import {
   type ApiClientError,
   createApiClient,
+  DEFAULT_PRODUCTION_API_URL,
+  getDefaultApiBaseUrl,
   resolveApiBaseUrlFromHostUri,
 } from '../src/services/api-client';
 import { fallbackArAdapter } from '../src/services/ar-adapter';
@@ -348,6 +350,7 @@ describe('mobile services and state', () => {
     expect(resolveApiBaseUrlFromHostUri('10.0.0.5:8081', 'https://api.metroai.in/')).toBe(
       'https://api.metroai.in',
     );
+    expect(getDefaultApiBaseUrl()).toBe(DEFAULT_PRODUCTION_API_URL);
   });
 
   it('tracks live speed, route progress, interchange proximity, and bilingual voice prompts', () => {

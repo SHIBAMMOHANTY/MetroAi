@@ -4,6 +4,10 @@
   "buildCommand": "npm run build:vercel",
   "rewrites": [
     {
+      "source": "/",
+      "destination": "/api?__path=/"
+    },
+    {
       "source": "/(.*)",
       "destination": "/api?__path=/$1"
     }

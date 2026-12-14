@@ -44,7 +44,17 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
   try {
     req.url = restoreRewrittenUrl(req.url);
     const app = await getPreparedApp();
-    app.server.emit('request', req, res);
+    await new Promise<void>((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        resolve();
+      };
+      res.once('finish', done);
+      res.once('close', done);
+      app.server.emit('request', req, res);
+    });
   } catch {
     if (!res.headersSent) {
       res.statusCode = 500;

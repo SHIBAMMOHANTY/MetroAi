@@ -1,5 +1,4 @@
 import { ErrorEnvelopeSchema } from '@metroai/contracts';
-import Constants from 'expo-constants';
 import type { z } from 'zod';
 
 /**
@@ -27,51 +26,15 @@ export function resolveApiBaseUrlFromHostUri(
   return `http://127.0.0.1:${port}`;
 }
 
-function readReactNativeScriptUrl(): string | null {
-  try {
-    // Dynamic require preserves Node/Vitest execution where react-native NativeModules is unavailable.
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const rn = require('react-native') as {
-      NativeModules?: { SourceCode?: { scriptURL?: string } };
-    };
-    return rn.NativeModules?.SourceCode?.scriptURL ?? null;
-  } catch {
-    return null;
-  }
-}
+export const DEFAULT_PRODUCTION_API_URL = 'https://metro-api.vercel.app';
 
 export function getDefaultApiBaseUrl(): string {
-  const expoGoExtra = (
-    Constants.manifest2 as { extra?: { expoGo?: { debuggerHost?: string } } } | null | undefined
-  )?.extra?.expoGo?.debuggerHost;
+  const explicitEnvUrl = process.env['EXPO_PUBLIC_API_BASE_URL']?.trim();
+  if (explicitEnvUrl) {
+    return explicitEnvUrl.replace(/\/+$/, '');
+  }
 
-  const expoGoConfig = (Constants as unknown as { expoGoConfig?: { debuggerHost?: string } })
-    .expoGoConfig?.debuggerHost;
-
-  const linkingUri = (Constants as unknown as { linkingUri?: string }).linkingUri;
-
-  const candidates = [
-    Constants.expoConfig?.hostUri,
-    expoGoConfig,
-    expoGoExtra,
-    linkingUri,
-    readReactNativeScriptUrl(),
-  ];
-
-  const firstValidHost = candidates.find((candidate) => {
-    if (!candidate) return false;
-    const stripped = candidate
-      .trim()
-      .replace(/^[a-zA-Z]+:\/\//, '')
-      .split('/')[0]
-      ?.split(':')[0];
-    return Boolean(stripped && !stripped.endsWith('.exp.direct') && stripped !== 'localhost');
-  });
-
-  return resolveApiBaseUrlFromHostUri(
-    firstValidHost ?? Constants.expoConfig?.hostUri ?? expoGoExtra,
-    process.env['EXPO_PUBLIC_API_BASE_URL'],
-  );
+  return DEFAULT_PRODUCTION_API_URL;
 }
 
 export function createDefaultApiClient(timeoutMs = 12_000) {
