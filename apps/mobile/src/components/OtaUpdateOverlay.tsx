@@ -10,7 +10,7 @@ import Animated, {
   withRepeat,
   withTiming,
 } from 'react-native-reanimated';
-import Svg, { Circle, Path, Rect } from 'react-native-svg';
+import { MetroAiLogoMark } from './MetroAiLogo';
 import {
   createExpoUpdatesAdapter,
   runOtaCheckAndUpdateFlow,
@@ -20,21 +20,6 @@ import { useSessionStore } from '../state/session-store';
 import { radii, spacing } from '../theme/tokens';
 
 const MIN_CHECK_INTERVAL_MS = 10 * 60 * 1000;
-
-function OtaMetroEmblem() {
-  return (
-    <Svg width={56} height={56} viewBox="0 0 100 100" fill="none">
-      <Path
-        d="M16 80V22C16 19.8 17.8 18 20 18H29.5C31.1 18 32.6 18.7 33.6 20L50 40.5L66.4 20C67.4 18.7 68.9 18 70.5 18H80C82.2 18 84 19.8 84 22V80C84 82.2 82.2 84 80 84H72C69.8 84 68 82.2 68 80V44.5L53.8 61.5C51.8 63.8 48.2 63.8 46.2 61.5L32 44.5V80C32 82.2 30.2 84 28 84H20C17.8 84 16 82.2 16 80Z"
-        fill="#FFFFFF"
-      />
-      <Rect x="39" y="57" width="22" height="21" rx="7" fill="#FFFFFF" />
-      <Rect x="43" y="61" width="14" height="6.5" rx="2.5" fill="#0A47C2" />
-      <Circle cx="44.5" cy="72" r="2" fill="#0A47C2" />
-      <Circle cx="55.5" cy="72" r="2" fill="#0A47C2" />
-    </Svg>
-  );
-}
 
 /**
  * Automatically checks Expo OTA updates on app launch and foreground resume.
@@ -137,7 +122,7 @@ export function OtaUpdateOverlay() {
 
       <View style={styles.card}>
         <Animated.View style={[styles.logoRing, emblemStyle]}>
-          <OtaMetroEmblem />
+          <MetroAiLogoMark size={56} />
         </Animated.View>
 
         <Text style={styles.title}>{headline}</Text>

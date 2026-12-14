@@ -1,0 +1,45 @@
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { FastifyInstance } from 'fastify';
+import { buildApp } from '../src/app.js';
+import { createCacheClient } from '../src/cache/redis.js';
+import { loadConfig } from '../src/config/env.js';
+import { createDatabaseClient } from '../src/database/pool.js';
+
+let preparedAppPromise: Promise<FastifyInstance> | null = null;
+
+async function getPreparedApp(): Promise<FastifyInstance> {
+  if (!preparedAppPromise) {
+    preparedAppPromise = (async () => {
+      const config = loadConfig();
+      const db = createDatabaseClient(config);
+      const cache = createCacheClient(config);
+      const app = await buildApp({ config, db, cache });
+      await app.ready();
+      return app;
+    })().catch((err: unknown) => {
+      preparedAppPromise = null;
+      throw err;
+    });
+  }
+  return preparedAppPromise;
+}
+
+export default async function handler(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  try {
+    const app = await getPreparedApp();
+    app.server.emit('request', req, res);
+  } catch {
+    if (!res.headersSent) {
+      res.statusCode = 500;
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.end(
+        JSON.stringify({
+          error: {
+            code: 'INTERNAL_ERROR',
+            message: 'MetroAI API initialization failed.',
+          },
+        }),
+      );
+    }
+  }
+}

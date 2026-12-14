@@ -26,6 +26,7 @@ const EnvSchema = z.object({
     .max(86_400_000)
     .default(3_600_000),
   ENABLE_GTFS_AUTO_SEED: z.enum(['true', 'false']).default('true'),
+  ALLOW_IN_MEMORY_CATALOG: z.enum(['true', 'false']).optional(),
   ONDC_SUBSCRIBER_ID: z.string().min(1).optional(),
   ONDC_GATEWAY_URL: z.string().url().optional(),
   ONDC_BAP_URI: z.string().url().optional(),
@@ -37,8 +38,10 @@ export type AppConfig = z.infer<typeof EnvSchema> & {
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const parsed = EnvSchema.parse(env);
+  const isServerlessFallbackAllowed =
+    env['VERCEL'] === '1' || parsed.ALLOW_IN_MEMORY_CATALOG === 'true';
 
-  if (parsed.NODE_ENV === 'production' && !parsed.DATABASE_URL) {
+  if (parsed.NODE_ENV === 'production' && !parsed.DATABASE_URL && !isServerlessFallbackAllowed) {
     throw new Error('DATABASE_URL is required in production');
   }
 

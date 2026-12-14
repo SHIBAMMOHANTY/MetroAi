@@ -21,6 +21,7 @@ import { CityAdapterRegistry } from '../src/providers/city-adapter.js';
 import { applyCityCatalogFeed } from '../src/providers/city-catalog-sync.js';
 import {
   bootstrapPublicGtfsDatasets,
+  ensureCityGtfsBootstrapped,
   PUBLIC_GTFS_FEED_URLS,
   syncGtfsFeedUrlToRegistry,
 } from '../src/providers/gtfs-bootstrap.js';
@@ -471,5 +472,207 @@ describe('MetroAI API integration tests', () => {
     const cached = await useCase.execute({ cityCode: 'test-metro', lat: 28.6328, lng: 77.2197 });
     expect(fetchCalls).toBe(1);
     expect(cached.aqi).toBe(92);
+  });
+
+  it('allows Vercel production config without DATABASE_URL and coalesces on-demand city GTFS hydration', async () => {
+    const vercelConfig = loadConfig({ NODE_ENV: 'production', VERCEL: '1' });
+    expect(vercelConfig.NODE_ENV).toBe('production');
+    expect(vercelConfig.DATABASE_URL).toBeUndefined();
+
+    expect(() => loadConfig({ NODE_ENV: 'production' })).toThrow(
+      /DATABASE_URL is required in production/,
+    );
+
+    const registry = new CityAdapterRegistry();
+    for (const adapter of createIndianCityCatalogAdapters()) {
+      registry.register(adapter);
+    }
+    const publisher = new VersionedDatasetPublisher();
+
+    // Build minimal GTFS ZIP for Kochi and mock a slow fetch to verify single-flight coalescing.
+    const entries: Array<{ name: string; content: string }> = [
+      {
+        name: 'stops.txt',
+        content:
+          'stop_id,stop_name,stop_lat,stop_lon,wheelchair_boarding\nALVA,Aluva,10.1098,76.3496,1\nMG_RD,MG Road,9.9835,76.2825,1',
+      },
+      {
+        name: 'routes.txt',
+        content:
+          'route_id,route_short_name,route_long_name,route_color\nBLUE,Line 1,Kochi Line 1,00A3E0',
+      },
+      { name: 'trips.txt', content: 'route_id,trip_id\nBLUE,T1' },
+      {
+        name: 'stop_times.txt',
+        content:
+          'trip_id,arrival_time,departure_time,stop_id,stop_sequence\nT1,08:00:00,08:00:00,ALVA,1\nT1,08:22:00,08:22:00,MG_RD,2',
+      },
+    ];
+    const localChunks: Buffer[] = [];
+    const centralChunks: Buffer[] = [];
+    let offset = 0;
+    for (const entry of entries) {
+      const raw = Buffer.from(entry.content, 'utf8');
+      const compressed = deflateRawSync(raw);
+      const nameBuf = Buffer.from(entry.name, 'utf8');
+      const localHeader = Buffer.alloc(30 + nameBuf.length);
+      localHeader.writeUInt32LE(0x04034b50, 0);
+      localHeader.writeUInt16LE(20, 4);
+      localHeader.writeUInt16LE(8, 8);
+      localHeader.writeUInt32LE(compressed.length, 18);
+      localHeader.writeUInt32LE(raw.length, 22);
+      localHeader.writeUInt16LE(nameBuf.length, 26);
+      nameBuf.copy(localHeader, 30);
+      localChunks.push(localHeader, compressed);
+
+      const cdHeader = Buffer.alloc(46 + nameBuf.length);
+      cdHeader.writeUInt32LE(0x02014b50, 0);
+      cdHeader.writeUInt16LE(20, 4);
+      cdHeader.writeUInt16LE(20, 6);
+      cdHeader.writeUInt16LE(8, 10);
+      cdHeader.writeUInt32LE(compressed.length, 20);
+      cdHeader.writeUInt32LE(raw.length, 24);
+      cdHeader.writeUInt16LE(nameBuf.length, 28);
+      cdHeader.writeUInt32LE(offset, 42);
+      nameBuf.copy(cdHeader, 46);
+      centralChunks.push(cdHeader);
+      offset += localHeader.length + compressed.length;
+    }
+    const centralBuf = Buffer.concat(centralChunks);
+    const eocd = Buffer.alloc(22);
+    eocd.writeUInt32LE(0x06054b50, 0);
+    eocd.writeUInt16LE(entries.length, 8);
+    eocd.writeUInt16LE(entries.length, 10);
+    eocd.writeUInt32LE(centralBuf.length, 12);
+    eocd.writeUInt32LE(offset, 16);
+    const zipBytes = Buffer.concat([...localChunks, centralBuf, eocd]);
+
+    let gtfsFetchCount = 0;
+    const mockFetch: typeof fetch = async () => {
+      gtfsFetchCount += 1;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      return new Response(new Uint8Array(zipBytes), { status: 200 });
+    };
+
+    const [ok1, ok2] = await Promise.all([
+      ensureCityGtfsBootstrapped({ cityCode: 'kochi', registry, publisher, fetchImpl: mockFetch }),
+      ensureCityGtfsBootstrapped({ cityCode: 'kochi', registry, publisher, fetchImpl: mockFetch }),
+    ]);
+
+    expect(ok1).toBe(true);
+    expect(ok2).toBe(true);
+    expect(gtfsFetchCount).toBe(1);
+    expect(registry.getAdapter('kochi').getStations().length).toBe(2);
+
+    // Subsequent call returns immediately without re-downloading.
+    const ok3 = await ensureCityGtfsBootstrapped({
+      cityCode: 'kochi',
+      registry,
+      publisher,
+      fetchImpl: mockFetch,
+    });
+    expect(ok3).toBe(true);
+    expect(gtfsFetchCount).toBe(1);
+  });
+
+  it('allows Vercel production config without DATABASE_URL and coalesces on-demand city GTFS hydration', async () => {
+    const vercelConfig = loadConfig({ NODE_ENV: 'production', VERCEL: '1' });
+    expect(vercelConfig.NODE_ENV).toBe('production');
+    expect(vercelConfig.DATABASE_URL).toBeUndefined();
+
+    expect(() => loadConfig({ NODE_ENV: 'production' })).toThrow(
+      /DATABASE_URL is required in production/,
+    );
+
+    const registry = new CityAdapterRegistry();
+    for (const adapter of createIndianCityCatalogAdapters()) {
+      registry.register(adapter);
+    }
+    const publisher = new VersionedDatasetPublisher();
+
+    // Build minimal GTFS ZIP for Kochi and mock a slow fetch to verify single-flight coalescing.
+    const entries: Array<{ name: string; content: string }> = [
+      {
+        name: 'stops.txt',
+        content:
+          'stop_id,stop_name,stop_lat,stop_lon,wheelchair_boarding\nALVA,Aluva,10.1098,76.3496,1\nMG_RD,MG Road,9.9835,76.2825,1',
+      },
+      {
+        name: 'routes.txt',
+        content:
+          'route_id,route_short_name,route_long_name,route_color\nBLUE,Line 1,Kochi Line 1,00A3E0',
+      },
+      { name: 'trips.txt', content: 'route_id,trip_id\nBLUE,T1' },
+      {
+        name: 'stop_times.txt',
+        content:
+          'trip_id,arrival_time,departure_time,stop_id,stop_sequence\nT1,08:00:00,08:00:00,ALVA,1\nT1,08:22:00,08:22:00,MG_RD,2',
+      },
+    ];
+    const localChunks: Buffer[] = [];
+    const centralChunks: Buffer[] = [];
+    let offset = 0;
+    for (const entry of entries) {
+      const raw = Buffer.from(entry.content, 'utf8');
+      const compressed = deflateRawSync(raw);
+      const nameBuf = Buffer.from(entry.name, 'utf8');
+      const localHeader = Buffer.alloc(30 + nameBuf.length);
+      localHeader.writeUInt32LE(0x04034b50, 0);
+      localHeader.writeUInt16LE(20, 4);
+      localHeader.writeUInt16LE(8, 8);
+      localHeader.writeUInt32LE(compressed.length, 18);
+      localHeader.writeUInt32LE(raw.length, 22);
+      localHeader.writeUInt16LE(nameBuf.length, 26);
+      nameBuf.copy(localHeader, 30);
+      localChunks.push(localHeader, compressed);
+
+      const cdHeader = Buffer.alloc(46 + nameBuf.length);
+      cdHeader.writeUInt32LE(0x02014b50, 0);
+      cdHeader.writeUInt16LE(20, 4);
+      cdHeader.writeUInt16LE(20, 6);
+      cdHeader.writeUInt16LE(8, 10);
+      cdHeader.writeUInt32LE(compressed.length, 20);
+      cdHeader.writeUInt32LE(raw.length, 24);
+      cdHeader.writeUInt16LE(nameBuf.length, 28);
+      cdHeader.writeUInt32LE(offset, 42);
+      nameBuf.copy(cdHeader, 46);
+      centralChunks.push(cdHeader);
+      offset += localHeader.length + compressed.length;
+    }
+    const centralBuf = Buffer.concat(centralChunks);
+    const eocd = Buffer.alloc(22);
+    eocd.writeUInt32LE(0x06054b50, 0);
+    eocd.writeUInt16LE(entries.length, 8);
+    eocd.writeUInt16LE(entries.length, 10);
+    eocd.writeUInt32LE(centralBuf.length, 12);
+    eocd.writeUInt32LE(offset, 16);
+    const zipBytes = Buffer.concat([...localChunks, centralBuf, eocd]);
+
+    let gtfsFetchCount = 0;
+    const mockFetch: typeof fetch = async () => {
+      gtfsFetchCount += 1;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      return new Response(new Uint8Array(zipBytes), { status: 200 });
+    };
+
+    const [ok1, ok2] = await Promise.all([
+      ensureCityGtfsBootstrapped({ cityCode: 'kochi', registry, publisher, fetchImpl: mockFetch }),
+      ensureCityGtfsBootstrapped({ cityCode: 'kochi', registry, publisher, fetchImpl: mockFetch }),
+    ]);
+
+    expect(ok1).toBe(true);
+    expect(ok2).toBe(true);
+    expect(gtfsFetchCount).toBe(1);
+    expect(registry.getAdapter('kochi').getStations().length).toBe(2);
+
+    // Subsequent call returns immediately without re-downloading.
+    const ok3 = await ensureCityGtfsBootstrapped({
+      cityCode: 'kochi',
+      registry,
+      publisher,
+      fetchImpl: mockFetch,
+    });
+    expect(ok3).toBe(true);
+    expect(gtfsFetchCount).toBe(1);
   });
 });

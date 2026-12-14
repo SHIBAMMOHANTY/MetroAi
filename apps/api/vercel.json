@@ -1,0 +1,11 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "regions": ["bom1"],
+  "buildCommand": "tsc -p ../../packages/domain/tsconfig.json && tsc -p ../../packages/contracts/tsconfig.json && tsc -p ../../workers/transit-data-ingestion/tsconfig.json && npm run build",
+  "rewrites": [
+    {
+      "source": "/(.*)",
+      "destination": "/api"
+    }
+  ]
+}

@@ -11,31 +11,7 @@ import Animated, {
   withSpring,
   withTiming,
 } from 'react-native-reanimated';
-import Svg, { Circle, Path, Rect } from 'react-native-svg';
-
-/**
- * Pure vector MetroAI emblem so the animated launch splash renders on frame 0
- * with zero async PNG download or decode delay.
- */
-function MetroVectorMark() {
-  return (
-    <Svg width={68} height={68} viewBox="0 0 100 100" fill="none">
-      {/* Bold geometric M arches */}
-      <Path
-        d="M16 80V22C16 19.8 17.8 18 20 18H29.5C31.1 18 32.6 18.7 33.6 20L50 40.5L66.4 20C67.4 18.7 68.9 18 70.5 18H80C82.2 18 84 19.8 84 22V80C84 82.2 82.2 84 80 84H72C69.8 84 68 82.2 68 80V44.5L53.8 61.5C51.8 63.8 48.2 63.8 46.2 61.5L32 44.5V80C32 82.2 30.2 84 28 84H20C17.8 84 16 82.2 16 80Z"
-        fill="#FFFFFF"
-      />
-      {/* Front-facing metro train integrated beneath M bridge */}
-      <Rect x="39" y="57" width="22" height="21" rx="7" fill="#FFFFFF" />
-      <Rect x="43" y="61" width="14" height="6.5" rx="2.5" fill="#0A47C2" />
-      <Circle cx="44.5" cy="72" r="2" fill="#0A47C2" />
-      <Circle cx="55.5" cy="72" r="2" fill="#0A47C2" />
-      {/* Converging metro rails */}
-      <Path d="M43 79L36 88H41.5L47 79H43Z" fill="#93C5FD" />
-      <Path d="M57 79L64 88H58.5L53 79H57Z" fill="#93C5FD" />
-    </Svg>
-  );
-}
+import { MetroAiLogoMark } from './MetroAiLogo';
 
 /**
  * Animated launch overlay using native-driven Reanimated transitions with
@@ -153,7 +129,7 @@ export function AnimatedSplashOverlay({ onFinish }: { readonly onFinish: () => v
               end={{ x: 1, y: 1 }}
               style={styles.iconGlassFill}
             >
-              <MetroVectorMark />
+              <MetroAiLogoMark size={68} />
             </LinearGradient>
           </Animated.View>
         </View>

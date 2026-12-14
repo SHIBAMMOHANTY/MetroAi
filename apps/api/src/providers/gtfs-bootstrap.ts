@@ -197,3 +197,85 @@ export async function bootstrapPublicGtfsDatasets(
 
   await Promise.all(Array.from({ length: Math.min(concurrency, configs.length) }, () => worker()));
 }
+
+const inFlightCityBootstraps = new WeakMap<CityAdapterRegistry, Map<string, Promise<boolean>>>();
+
+/**
+ * Lazily ingests a single operational city's verified GTFS archive on demand with
+ * per-registry single-flight coalescing. Ideal for serverless runtimes (Vercel `bom1`)
+ * where startup background loops would freeze before finishing all 18 cities.
+ */
+export async function ensureCityGtfsBootstrapped(params: {
+  readonly cityCode: string;
+  readonly registry: CityAdapterRegistry;
+  readonly publisher: VersionedDatasetPublisher;
+  readonly logger?: SyncLogger;
+  readonly fetchImpl?: typeof fetch;
+}): Promise<boolean> {
+  let adapter;
+  try {
+    adapter = params.registry.getAdapter(params.cityCode);
+  } catch {
+    return false;
+  }
+
+  const config = adapter.getConfig();
+  if (
+    adapter.getStations().length > 0 ||
+    config.operationalStatus !== 'operational' ||
+    config.datasetVersion !== 'catalog-pending-ingestion'
+  ) {
+    return true;
+  }
+
+  const url = PUBLIC_GTFS_FEED_URLS[config.cityCode];
+  if (!url) {
+    return false;
+  }
+
+  let registryFlights = inFlightCityBootstraps.get(params.registry);
+  if (!registryFlights) {
+    registryFlights = new Map<string, Promise<boolean>>();
+    inFlightCityBootstraps.set(params.registry, registryFlights);
+  }
+
+  const existing = registryFlights.get(config.cityCode);
+  if (existing) {
+    return existing;
+  }
+
+  const flight = syncGtfsFeedUrlToRegistry({
+    url,
+    registry: params.registry,
+    publisher: params.publisher,
+    ...(params.logger ? { logger: params.logger } : {}),
+    ...(params.fetchImpl ? { fetchImpl: params.fetchImpl } : {}),
+    target: {
+      source: {
+        sourceId: `${config.cityCode}-open-gtfs`,
+        cityCode: config.cityCode,
+        owner: 'OpenStreetMap (ODbL) / Community GTFS',
+        url,
+        format: 'gtfs_static',
+        license: 'ODbL / Open Transit Data attribution',
+        permissionStatus: 'attribution_required',
+        refreshIntervalMs: 86_400_000,
+        coverage: `${config.displayName} static stations and timetable segments`,
+      },
+      cityMeta: {
+        cityCode: config.cityCode,
+        displayName: config.displayName,
+        timezone: config.timezone,
+        locales: config.locales,
+        operatorId: config.operatorId,
+        center: config.center ?? { lat: 20.5937, lng: 78.9629 },
+      },
+      datasetVersion: 'open-gtfs-2026.12',
+    },
+  }).finally(() => {
+    registryFlights?.delete(config.cityCode);
+  });
+
+  registryFlights.set(config.cityCode, flight);
+  return flight;
+}

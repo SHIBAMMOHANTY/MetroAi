@@ -1,5 +1,7 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
+import { AppState } from 'react-native';
+import { getDefaultApiBaseUrl } from '../services/api-client';
 import { fetchCityAirQuality } from '../features/air-quality/useCityAirQuality';
 import { fetchOperationalCities } from '../features/cities/useCityCatalog';
 import { ONBOARDING_CITY_CATALOG } from '../features/onboarding/city-catalog';
@@ -17,6 +19,25 @@ export function useAppPrefetch(): void {
   const queryClient = useQueryClient();
   const selectedCityCode = useSessionStore((s) => s.selectedCityCode);
   const lastKnownCoords = useSessionStore((s) => s.lastKnownCoords);
+  const lastWarmAtRef = useRef(0);
+
+  useEffect(() => {
+    const warmBackend = () => {
+      const now = Date.now();
+      if (now - lastWarmAtRef.current < 4 * 60 * 1000) return;
+      lastWarmAtRef.current = now;
+      const baseUrl = getDefaultApiBaseUrl();
+      void fetch(`${baseUrl}/healthz`, { method: 'GET' }).catch(() => undefined);
+    };
+
+    warmBackend();
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') {
+        warmBackend();
+      }
+    });
+    return () => sub.remove();
+  }, []);
 
   useEffect(() => {
     void queryClient.prefetchQuery({

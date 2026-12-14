@@ -6,6 +6,7 @@ import { Image, StyleSheet, Text, View, useWindowDimensions } from 'react-native
 import { SafeAreaView } from 'react-native-safe-area-context';
 import trainHeroImage from '../../../assets/images/onboarding-train-hero.jpg';
 import { GlassCard } from '../../components/GlassCard';
+import { MetroAiLogoBadge } from '../../components/MetroAiLogo';
 import { useTranslation } from '../../hooks/useTranslation';
 import type { TranslationKey } from '../../i18n/translations';
 import { useIsDarkMode, useThemeColors } from '../../theme/ThemeProvider';
@@ -68,14 +69,7 @@ export function OnboardingWelcomeStep({ onNext }: { readonly onNext: () => void 
         <View style={styles.topSection}>
           <View style={styles.headerRow}>
             <View style={styles.brandRow}>
-              <LinearGradient
-                colors={['#2563EB', '#0A47C2']}
-                start={{ x: 0, y: 0 }}
-                end={{ x: 1, y: 1 }}
-                style={styles.logoBadge}
-              >
-                <Text style={styles.logoLetter}>M</Text>
-              </LinearGradient>
+              <MetroAiLogoBadge size={40} />
               <Text style={[styles.brandName, { color: colors.textPrimary }]}>MetroAI</Text>
             </View>
 
@@ -149,23 +143,6 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
-  },
-  logoBadge: {
-    width: 40,
-    height: 40,
-    borderRadius: 12,
-    alignItems: 'center',
-    justifyContent: 'center',
-    shadowColor: '#0A47C2',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.25,
-    shadowRadius: 8,
-    elevation: 4,
-  },
-  logoLetter: {
-    color: '#FFFFFF',
-    fontSize: 21,
-    fontWeight: '800',
   },
   brandName: {
     fontSize: 23,

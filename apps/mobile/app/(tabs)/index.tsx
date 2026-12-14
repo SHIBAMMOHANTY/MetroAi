@@ -8,8 +8,10 @@ import { Alert, FlatList, Image, Platform, Pressable, StyleSheet, Text, View } f
 import { SafeAreaView } from 'react-native-safe-area-context';
 import homeMetroHero from '../../assets/images/home-metro-hero.jpg';
 import promoTrophyBanner from '../../assets/images/promo-trophy-banner.jpg';
+import { AqiDetailModal } from '../../src/components/AqiDetailModal';
 import { CityPickerModal } from '../../src/components/CityPickerModal';
 import { GlassCard } from '../../src/components/GlassCard';
+import { MetroAiLogoBadge } from '../../src/components/MetroAiLogo';
 import { ProvenanceBadge } from '../../src/components/ProvenanceBadge';
 import { ShortcutStationModal } from '../../src/components/ShortcutStationModal';
 import { StateView } from '../../src/components/StateView';
@@ -97,6 +99,7 @@ export default function HomeScreen() {
     lastKnownCoords ? { lat: lastKnownCoords.lat, lng: lastKnownCoords.lng } : null,
   );
   const [cityPickerVisible, setCityPickerVisible] = useState(false);
+  const [aqiModalVisible, setAqiModalVisible] = useState(false);
   const [shortcutKind, setShortcutKind] = useState<'home' | 'office' | null>(null);
   const [scheduleStation, setScheduleStation] = useState<NearbyStationResultDto['station'] | null>(
     null,
@@ -260,14 +263,7 @@ export default function HomeScreen() {
             <View style={{ gap: metrics.sectionGap, marginBottom: 2 }}>
               <View style={styles.topHeader}>
                 <View style={styles.brandRow}>
-                  <LinearGradient
-                    colors={['#2563EB', '#0A47C2']}
-                    start={{ x: 0, y: 0 }}
-                    end={{ x: 1, y: 1 }}
-                    style={styles.logoBadge}
-                  >
-                    <Text style={styles.logoLetter}>M</Text>
-                  </LinearGradient>
+                  <MetroAiLogoBadge size={34} />
                   <Text style={[styles.brandName, { color: colors.textPrimary }]}>MetroAI</Text>
                 </View>
 
@@ -365,19 +361,7 @@ export default function HomeScreen() {
                   accessibilityRole="button"
                   accessibilityLabel="Air quality details"
                   style={styles.utilityFlex}
-                  onPress={() => {
-                    if (!aqiData || aqiData.aqi === null) {
-                      Alert.alert(
-                        `${cityLabel} Air Quality`,
-                        'Live AQI telemetry is currently unavailable. Check your connection and pull/tap again.',
-                      );
-                      return;
-                    }
-                    Alert.alert(
-                      `${cityLabel} Air Quality · AQI ${aqiData.aqi} (${aqiData.label})`,
-                      `${aqiData.advisory}\n\nPM2.5: ${aqiData.pm25 ?? '--'} µg/m³ · PM10: ${aqiData.pm10 ?? '--'} µg/m³\nSource: Open-Meteo (${aqiData.provenance.confidence})`,
-                    );
-                  }}
+                  onPress={() => setAqiModalVisible(true)}
                 >
                   <GlassCard
                     isInteractive
@@ -746,6 +730,15 @@ export default function HomeScreen() {
 
       <CityPickerModal visible={cityPickerVisible} onClose={() => setCityPickerVisible(false)} />
 
+      <AqiDetailModal
+        visible={aqiModalVisible}
+        cityName={cityLabel}
+        aqiData={aqiData}
+        isRefreshing={aqiQuery.isFetching}
+        onRefresh={() => void aqiQuery.refetch()}
+        onClose={() => setAqiModalVisible(false)}
+      />
+
       <ShortcutStationModal
         visible={shortcutKind !== null}
         kind={shortcutKind ?? 'home'}
@@ -798,18 +791,6 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-  },
-  logoBadge: {
-    width: 34,
-    height: 34,
-    borderRadius: 10,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  logoLetter: {
-    color: '#FFFFFF',
-    fontSize: 18,
-    fontWeight: '900',
   },
   brandName: {
     fontSize: 18,

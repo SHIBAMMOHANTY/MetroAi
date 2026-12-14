@@ -21,7 +21,10 @@ import { registerTicketingModule } from './modules/ticketing/module.js';
 import { registerHealthRoutes } from './observability/health.js';
 import { CityAdapterRegistry } from './providers/city-adapter.js';
 import { startCityCatalogAutoSync } from './providers/city-catalog-sync.js';
-import { bootstrapPublicGtfsDatasets } from './providers/gtfs-bootstrap.js';
+import {
+  bootstrapPublicGtfsDatasets,
+  ensureCityGtfsBootstrapped,
+} from './providers/gtfs-bootstrap.js';
 import { createIndianCityCatalogAdapters } from './providers/indian-city-catalog.js';
 
 export interface BuildAppDependencies {
@@ -111,15 +114,35 @@ export async function buildApp(deps: BuildAppDependencies): Promise<FastifyInsta
   registerIndoorRoutingModule(app, registry);
   registerTicketingModule(app, { registry, config: deps.config });
 
-  const stopCatalogSync = startCityCatalogAutoSync(registry, {
-    feedUrl: deps.config.CITY_CATALOG_FEED_URL,
-    intervalMs: deps.config.CITY_CATALOG_SYNC_INTERVAL_MS,
-    logger: app.log,
-  });
+  const isVercelServerless = process.env['VERCEL'] === '1';
+  const stopCatalogSync = isVercelServerless
+    ? () => undefined
+    : startCityCatalogAutoSync(registry, {
+        feedUrl: deps.config.CITY_CATALOG_FEED_URL,
+        intervalMs: deps.config.CITY_CATALOG_SYNC_INTERVAL_MS,
+        logger: app.log,
+      });
 
   if (deps.config.NODE_ENV !== 'test' && deps.config.ENABLE_GTFS_AUTO_SEED === 'true') {
     const publisher = new VersionedDatasetPublisher();
-    void bootstrapPublicGtfsDatasets(registry, publisher, app.log);
+
+    // Ensure requested city GTFS data is hydrated before handling route/station queries,
+    // which makes cold serverless functions (`bom1`) and initial requests fast and complete.
+    app.addHook('preHandler', async (request) => {
+      const cityCode = (request.params as { cityCode?: unknown } | undefined)?.cityCode;
+      if (typeof cityCode === 'string' && cityCode.length > 0) {
+        await ensureCityGtfsBootstrapped({
+          cityCode,
+          registry,
+          publisher,
+          logger: app.log,
+        });
+      }
+    });
+
+    if (!isVercelServerless) {
+      void bootstrapPublicGtfsDatasets(registry, publisher, app.log);
+    }
   }
 
   app.addHook('onClose', async () => {
