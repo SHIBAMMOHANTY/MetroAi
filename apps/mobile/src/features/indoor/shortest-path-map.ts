@@ -6,12 +6,15 @@ export type IndoorGuideMode = 'transfer_or_exit' | 'cab_pickup';
 export interface InterchangeGuideTarget {
   readonly stationId?: string | null;
   readonly stationName: string;
+  readonly stationLocation?: { readonly lat: number; readonly lng: number } | null;
   readonly fromLineId: string | null;
   readonly fromLineName: string | null;
   readonly fromLineColorHex: string | null;
+  readonly fromPlatformLabel?: string | null;
   readonly toLineId: string | null;
   readonly toLineName: string | null;
   readonly toLineColorHex: string | null;
+  readonly toPlatformLabel?: string | null;
   readonly towards: string | null;
   readonly walkMinutes: number;
   readonly gates: readonly StationGateDto[];

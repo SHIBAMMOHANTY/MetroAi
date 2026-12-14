@@ -5,10 +5,19 @@ import { LinearGradient } from 'expo-linear-gradient';
 import * as Location from 'expo-location';
 import { useRouter } from 'expo-router';
 import React, { useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import {
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
+} from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { CoachCrowdStrip } from '../../src/components/CoachCrowdStrip';
 import { GlassCard } from '../../src/components/GlassCard';
+import { LiveTrackingMapCard } from '../../src/components/LiveTrackingMapCard';
 import { ProvenanceBadge } from '../../src/components/ProvenanceBadge';
 import { RouteTimelineView } from '../../src/components/RouteTimelineView';
 import { StateView } from '../../src/components/StateView';
@@ -66,6 +75,25 @@ export default function ActiveJourneyScreen() {
   const [locationPermDenied, setLocationPermDenied] = useState(false);
   const [scanningGps, setScanningGps] = useState(false);
   const [lastVoiceLine, setLastVoiceLine] = useState<string | null>(null);
+  const [mapCollapsed, setMapCollapsed] = useState(false);
+  const [mapExpanded, setMapExpanded] = useState(false);
+  const scrollRef = useRef<ComponentRef<typeof ScrollView> | null>(null);
+
+  const handleTrackingScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    const y = event.nativeEvent.contentOffset.y;
+    if (y > 56 && !mapCollapsed) {
+      setMapCollapsed(true);
+    } else if (y <= 14 && mapCollapsed) {
+      setMapCollapsed(false);
+    }
+  };
+
+  const revealLiveMapFromTopBar = () => {
+    setMapCollapsed(false);
+    setMapExpanded((prev) => (mapCollapsed ? false : !prev));
+    scrollRef.current?.scrollTo({ y: 0, animated: true });
+    void refreshGpsOnce(true);
+  };
 
   const refreshGpsOnce = async (requestPerm: boolean) => {
     setScanningGps(true);
@@ -238,9 +266,11 @@ export default function ActiveJourneyScreen() {
     openInterchangeGuide({
       stationId: stop.stationId,
       stationName: stop.name,
+      stationLocation: stop.location,
       fromLineId: stop.lineId,
       fromLineName: stop.lineName,
       fromLineColorHex: stop.lineColorHex,
+      fromPlatformLabel: activeLeg?.platformAssignment.value ?? null,
       toLineId: stop.transferToLineId,
       toLineName: stop.transferToLineName,
       toLineColorHex: stop.transferToLineColorHex,
@@ -280,12 +310,24 @@ export default function ActiveJourneyScreen() {
           <View style={styles.headerRight}>
             <Pressable
               accessibilityRole="button"
+              accessibilityLabel="Toggle live GPS tracking map"
+              onPress={revealLiveMapFromTopBar}
+              style={[styles.gpsScanBtn, { backgroundColor: colors.accent }]}
+            >
+              <Ionicons name="map" size={14} color="#FFFFFF" />
+              <Text style={[typography.caption, { color: '#FFFFFF', fontWeight: '800' }]}>
+                {mapCollapsed ? 'Show Map' : mapExpanded ? 'Compact' : 'Map'}
+              </Text>
+            </Pressable>
+
+            <Pressable
+              accessibilityRole="button"
               onPress={() => void refreshGpsOnce(true)}
               style={[styles.gpsScanBtn, { backgroundColor: colors.accentSoft }]}
             >
               <Ionicons name="locate" size={14} color={colors.accent} />
               <Text style={[typography.caption, { color: colors.accent, fontWeight: '700' }]}>
-                {scanningGps ? 'Locating...' : 'Inside Metro'}
+                {scanningGps ? 'GPS...' : 'Locate'}
               </Text>
             </Pressable>
 
@@ -308,8 +350,37 @@ export default function ActiveJourneyScreen() {
           </View>
         </View>
 
+        {/* ZOMATO / SWIGGY STYLE COLLAPSIBLE LIVE GPS TRACKING MAP */}
+        <LiveTrackingMapCard
+          mode={activeJourneyOption ? 'active' : 'radar'}
+          collapsed={mapCollapsed}
+          expanded={mapExpanded}
+          lineColor={currentLineStyle.stripe}
+          lineLabel={currentLineStyle.label}
+          stops={liveMatch?.timelineStops ?? []}
+          currentStopIndex={liveMatch?.currentStopIndex ?? null}
+          userCoords={liveCoords}
+          nearbyStations={nearbyQuery.data ?? []}
+          speedLabel={speedTelemetry.isReliable ? speedTelemetry.label : 'GPS tracking'}
+          etaLabel={
+            liveMatch?.destinationEtaClock
+              ? `ETA ${liveMatch.destinationEtaClock}`
+              : 'Standby Radar'
+          }
+          distanceToStopMeters={liveMatch?.distanceToCurrentMeters ?? null}
+          currentStopName={liveMatch?.currentStop?.name ?? null}
+          nextStopName={liveMatch?.nextStop?.name ?? null}
+          onToggleExpand={() => setMapExpanded((v) => !v)}
+          onToggleCollapse={() => setMapCollapsed((v) => !v)}
+          onPressGpsScan={() => void refreshGpsOnce(true)}
+          onPressOpenInterchange={openMapForStop}
+        />
+
         {!activeJourneyOption ? (
           <ScrollView
+            ref={scrollRef}
+            onScroll={handleTrackingScroll}
+            scrollEventThrottle={16}
             style={styles.scroll}
             contentContainerStyle={[
               styles.scrollContent,
@@ -432,6 +503,9 @@ export default function ActiveJourneyScreen() {
           </ScrollView>
         ) : (
           <ScrollView
+            ref={scrollRef}
+            onScroll={handleTrackingScroll}
+            scrollEventThrottle={16}
             style={styles.scroll}
             contentContainerStyle={[
               styles.scrollContent,

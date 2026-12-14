@@ -210,6 +210,7 @@ export default function RouteDetailsScreen() {
                         openInterchangeGuide({
                           stationId: targetStop.stationId,
                           stationName: targetStop.name,
+                          stationLocation: targetStop.location,
                           fromLineId: targetStop.lineId,
                           fromLineName: targetStop.lineName,
                           fromLineColorHex: targetStop.lineColorHex,

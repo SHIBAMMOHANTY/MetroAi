@@ -25,8 +25,14 @@ import {
   type IndoorGuideMode,
   type InterchangeGuideTarget,
 } from '../features/indoor/shortest-path-map';
-import { getLineBadgeStyle } from '../features/journey/route-helpers';
+import {
+  formatDistanceCompact,
+  getLineBadgeStyle,
+  haversineDistanceMeters,
+} from '../features/journey/route-helpers';
+import { useStationSchedule } from '../features/stations/useStationSchedule';
 import { createDefaultApiClient } from '../services/api-client';
+import { expoPermissionAdapter } from '../services/permissions-adapter';
 import { speakGuidance, stopVoiceGuidance } from '../services/voice-guidance';
 import { useSessionStore } from '../state/session-store';
 import { layout, radii, spacing } from '../theme/tokens';
@@ -71,12 +77,15 @@ export function InterchangeArModal({
 }) {
   const cityCode = useSessionStore((s) => s.selectedCityCode);
   const requireStepFree = useSessionStore((s) => s.requireStepFree);
+  const lastKnownCoords = useSessionStore((s) => s.lastKnownCoords);
+  const setLastKnownCoords = useSessionStore((s) => s.setLastKnownCoords);
   const [cameraPermission, requestCameraPermission] = useCameraPermissions();
   const [viewMode, setViewMode] = useState<'2d' | 'ar'>('2d');
   const [guideMode, setGuideMode] = useState<IndoorGuideMode>('transfer_or_exit');
   const [activeStepIdx, setActiveStepIdx] = useState(0);
   const [autoVoiceWalk, setAutoVoiceWalk] = useState(true);
   const [headingDeg, setHeadingDeg] = useState<number | null>(null);
+  const [gpsAccuracyMeters, setGpsAccuracyMeters] = useState<number | null>(null);
 
   const fromStyle = getLineBadgeStyle(
     target?.fromLineId ?? null,
@@ -89,6 +98,11 @@ export function InterchangeArModal({
     target?.toLineColorHex,
   );
   const isInterchange = Boolean(target?.toLineId);
+
+  const scheduleQuery = useStationSchedule(
+    cityCode,
+    visible && target?.stationId ? target.stationId : null,
+  );
 
   const indoorRouteQuery = useQuery<IndoorRouteResponse['data'] | null>({
     queryKey: ['indoor-route', cityCode, target?.stationId ?? 'none', guideMode, requireStepFree],
@@ -145,6 +159,47 @@ export function InterchangeArModal({
     setActiveStepIdx(0);
     setAutoVoiceWalk(true);
   }, [visible, target?.stationName, target?.stationId]);
+
+  // Track live GPS position continuously while the interchange shortest-path map is open
+  useEffect(() => {
+    if (!visible) return;
+    let active = true;
+    let watchSub: Location.LocationSubscription | null = null;
+
+    const startGpsTracker = async () => {
+      const status = await expoPermissionAdapter.getForegroundLocationStatus();
+      if (!active || (status !== 'foreground_only' && status !== 'precise_granted')) return;
+      try {
+        watchSub = await Location.watchPositionAsync(
+          {
+            accuracy: Location.Accuracy.BestForNavigation,
+            timeInterval: 3_000,
+            distanceInterval: 5,
+          },
+          (loc) => {
+            if (!active) return;
+            setGpsAccuracyMeters(
+              loc.coords.accuracy !== null ? Math.round(loc.coords.accuracy) : null,
+            );
+            setLastKnownCoords({
+              lat: loc.coords.latitude,
+              lng: loc.coords.longitude,
+              speedMps: loc.coords.speed ?? null,
+              updatedAt: Date.now(),
+            });
+          },
+        );
+      } catch {
+        // Indoor/basement GPS loss is normal inside stations.
+      }
+    };
+
+    void startGpsTracker();
+    return () => {
+      active = false;
+      watchSub?.remove();
+    };
+  }, [visible, setLastKnownCoords]);
 
   useEffect(() => {
     if (!visible || viewMode !== 'ar') return;
@@ -225,6 +280,42 @@ export function InterchangeArModal({
   const polylinePoints = plan.nodes.map((n) => `${n.x},${n.y}`).join(' ');
   const activeNodeIdx = Math.min(activeStepIdx, plan.nodes.length - 1);
   const activeNode = plan.nodes[activeNodeIdx] ?? plan.nodes[0];
+
+  const arrivalPlatformMeta =
+    scheduleQuery.data?.platforms.find((p) => p.lineId === target.fromLineId) ??
+    scheduleQuery.data?.platforms[0];
+  const targetTowardsNeedle = (target.towards ?? '').toLowerCase();
+  const targetPlatformMeta =
+    scheduleQuery.data?.platforms.find(
+      (p) =>
+        p.lineId === (target.toLineId ?? target.fromLineId) &&
+        targetTowardsNeedle.length > 0 &&
+        p.towards.toLowerCase().includes(targetTowardsNeedle.slice(0, 6)),
+    ) ??
+    scheduleQuery.data?.platforms.find(
+      (p) => p.lineId === (target.toLineId ?? target.fromLineId),
+    ) ??
+    scheduleQuery.data?.platforms[1] ??
+    arrivalPlatformMeta;
+
+  const fromPlatformText =
+    target.fromPlatformLabel ?? arrivalPlatformMeta?.platformLabel ?? 'PF 1 (Est.)';
+  const toPlatformText = isInterchange
+    ? (target.toPlatformLabel ?? targetPlatformMeta?.platformLabel ?? 'PF 2 (Est.)')
+    : 'Exit Gate';
+  const nextBoardInMin = targetPlatformMeta?.upcomingMinutes[0] ?? null;
+
+  const liveStationDistanceMeters =
+    lastKnownCoords &&
+    target.stationLocation &&
+    (target.stationLocation.lat !== 0 || target.stationLocation.lng !== 0)
+      ? Math.round(
+          haversineDistanceMeters(
+            { lat: lastKnownCoords.lat, lng: lastKnownCoords.lng },
+            target.stationLocation,
+          ),
+        )
+      : null;
 
   return (
     <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
@@ -313,6 +404,42 @@ export function InterchangeArModal({
             <View style={styles.metaPill}>
               <Text style={styles.metaPillText}>
                 ~{plan.totalDistanceMeters}m · {plan.estimatedMinutes} min
+              </Text>
+            </View>
+          </View>
+
+          {/* LIVE GPS POSITION + PLATFORM NUMBER TRANSFER BANNER */}
+          <View style={styles.platformGpsBanner}>
+            <View style={styles.platformRow}>
+              <View style={[styles.pfBadge, { borderColor: fromStyle.stripe }]}>
+                <Text style={styles.pfBadgeLabel}>FROM</Text>
+                <Text style={styles.pfBadgeValue}>{fromPlatformText}</Text>
+              </View>
+              <Ionicons name="walk" size={16} color="#93C5FD" />
+              <View
+                style={[
+                  styles.pfBadge,
+                  { borderColor: activeColor, backgroundColor: `${activeColor}26` },
+                ]}
+              >
+                <Text style={styles.pfBadgeLabel}>BOARD PLATFORM</Text>
+                <Text style={styles.pfBadgeValue}>
+                  {toPlatformText}
+                  {nextBoardInMin !== null ? ` · ~${nextBoardInMin}m` : ''}
+                </Text>
+              </View>
+            </View>
+
+            <View style={styles.gpsStatusStrip}>
+              <View style={styles.gpsPulseDot} />
+              <Text numberOfLines={1} style={styles.gpsStatusText}>
+                {lastKnownCoords
+                  ? `GPS ${lastKnownCoords.lat.toFixed(4)}, ${lastKnownCoords.lng.toFixed(4)}${
+                      liveStationDistanceMeters !== null
+                        ? ` · ${formatDistanceCompact(liveStationDistanceMeters)} from station`
+                        : ''
+                    }${gpsAccuracyMeters !== null ? ` (±${gpsAccuracyMeters}m)` : ''}`
+                  : 'Waiting for GPS lock inside station concourse...'}
               </Text>
             </View>
           </View>
@@ -453,48 +580,61 @@ export function InterchangeArModal({
                     );
                   })}
 
-                  {/* Corridor nodes & YOU pulse indicator */}
+                  {/* Corridor nodes & live GPS YOU pulse indicator */}
                   {plan.nodes.map((node, idx) => {
                     const isCurrent = idx === activeNodeIdx;
                     const isDone = idx < activeNodeIdx;
+                    const isTargetEnd = idx === plan.nodes.length - 1;
+                    const captionLabel = isTargetEnd
+                      ? `${node.shortLabel} (${toPlatformText})`
+                      : node.shortLabel;
                     return (
                       <G key={node.id}>
                         {isCurrent ? (
-                          <Circle
-                            cx={node.x}
-                            cy={node.y}
-                            r="16"
-                            fill={activeColor}
-                            fillOpacity={0.28}
-                          />
+                          <>
+                            <Circle
+                              cx={node.x}
+                              cy={node.y}
+                              r="18"
+                              fill="#3B82F6"
+                              fillOpacity={0.3}
+                            />
+                            <Circle
+                              cx={node.x}
+                              cy={node.y}
+                              r="13"
+                              fill={activeColor}
+                              fillOpacity={0.38}
+                            />
+                          </>
                         ) : null}
                         <Circle
                           cx={node.x}
                           cy={node.y}
                           r={isCurrent ? '10.5' : '9'}
-                          fill={isDone || isCurrent ? activeColor : '#334155'}
+                          fill={isCurrent ? '#2563EB' : isDone ? activeColor : '#334155'}
                           stroke="#FFFFFF"
                           strokeWidth={isCurrent ? '2.5' : '1.5'}
                         />
                         <SvgText
                           x={node.x}
                           y={node.y + 3.5}
-                          fontSize="8.5"
+                          fontSize={isCurrent ? '7' : '8.5'}
                           fontWeight="800"
                           fill="#FFFFFF"
                           textAnchor="middle"
                         >
-                          {idx + 1}
+                          {isCurrent ? 'YOU' : idx + 1}
                         </SvgText>
                         <SvgText
                           x={node.x}
                           y={node.y + (node.y < 75 ? -15 : 22)}
-                          fontSize="9.5"
-                          fontWeight={isCurrent ? '800' : '600'}
-                          fill={isCurrent ? '#FFFFFF' : '#CBD5E1'}
+                          fontSize="9"
+                          fontWeight={isCurrent || isTargetEnd ? '800' : '600'}
+                          fill={isCurrent || isTargetEnd ? '#FFFFFF' : '#CBD5E1'}
                           textAnchor="middle"
                         >
-                          {node.shortLabel}
+                          {captionLabel}
                         </SvgText>
                       </G>
                     );
@@ -539,7 +679,7 @@ export function InterchangeArModal({
                   <View style={styles.hudChip}>
                     <Ionicons name="compass" size={14} color="#60A5FA" />
                     <Text style={styles.hudChipText}>
-                      {headingDeg !== null ? `${headingDeg}° Heading` : 'AR Compass Active'}
+                      {toPlatformText} · {headingDeg !== null ? `${headingDeg}°` : 'AR Compass'}
                     </Text>
                   </View>
 
@@ -758,6 +898,57 @@ const styles = StyleSheet.create({
     color: '#E2E8F0',
     fontSize: 12,
     fontWeight: '700',
+  },
+  platformGpsBanner: {
+    backgroundColor: 'rgba(15, 23, 42, 0.9)',
+    borderWidth: 1,
+    borderColor: 'rgba(96, 165, 250, 0.3)',
+    borderRadius: radii.md,
+    padding: spacing.sm + 2,
+    gap: 8,
+  },
+  platformRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  pfBadge: {
+    flex: 1,
+    borderWidth: 1.2,
+    borderRadius: radii.md,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    backgroundColor: 'rgba(255,255,255,0.05)',
+  },
+  pfBadgeLabel: {
+    color: '#93C5FD',
+    fontSize: 9.5,
+    fontWeight: '800',
+    letterSpacing: 0.4,
+  },
+  pfBadgeValue: {
+    color: '#FFFFFF',
+    fontSize: 12.5,
+    fontWeight: '800',
+    marginTop: 1,
+  },
+  gpsStatusStrip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+  },
+  gpsPulseDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: '#22C55E',
+  },
+  gpsStatusText: {
+    color: '#CBD5E1',
+    fontSize: 11.5,
+    fontWeight: '600',
+    flex: 1,
   },
   mapSectionCard: {
     backgroundColor: 'rgba(15, 23, 42, 0.94)',

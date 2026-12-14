@@ -103,6 +103,7 @@ export function GlobalInterchangeNavigator() {
     openInterchangeGuide({
       stationId: ic.stationId,
       stationName: ic.name,
+      stationLocation: ic.location,
       fromLineId: ic.lineId,
       fromLineName: ic.lineName,
       fromLineColorHex: ic.lineColorHex,

@@ -424,12 +424,20 @@ export function matchLiveJourneyProgress(params: {
     ? timelineStops.findIndex((s) => s.key === upcomingInterchange.key)
     : -1;
 
+  const distanceToUpcomingInterchangeMeters =
+    userCoords &&
+    upcomingInterchange &&
+    (upcomingInterchange.location.lat !== 0 || upcomingInterchange.location.lng !== 0)
+      ? Math.round(haversineDistanceMeters(userCoords, upcomingInterchange.location))
+      : null;
+
   const isApproachingInterchange =
-    currentStopIndex !== null &&
     upcomingInterchangeIdx >= 0 &&
-    upcomingInterchangeIdx - currentStopIndex <= 1 &&
-    (upcomingInterchangeIdx === currentStopIndex ||
-      (distanceToCurrentMeters !== null && distanceToCurrentMeters <= 450));
+    ((currentStopIndex !== null &&
+      upcomingInterchangeIdx - currentStopIndex <= 1 &&
+      (upcomingInterchangeIdx === currentStopIndex ||
+        (distanceToCurrentMeters !== null && distanceToCurrentMeters <= 550))) ||
+      (distanceToUpcomingInterchangeMeters !== null && distanceToUpcomingInterchangeMeters <= 550));
 
   const remainingStopsCount = Math.max(0, timelineStops.length - 1 - (currentStopIndex ?? 0));
   const completedMinutes = currentStop?.cumulativeRouteMinutes ?? 0;
@@ -697,4 +705,79 @@ export function evaluateMetroServiceStatus(params?: {
     lastTrain12h,
     currentClock12h,
   };
+}
+
+export interface ProjectedMapPoint {
+  readonly x: number;
+  readonly y: number;
+}
+
+function isValidGeoPoint(pt: GeoPoint | null | undefined): pt is GeoPoint {
+  return Boolean(
+    pt &&
+    Number.isFinite(pt.lat) &&
+    Number.isFinite(pt.lng) &&
+    (Math.abs(pt.lat) > 0.001 || Math.abs(pt.lng) > 0.001),
+  );
+}
+
+/**
+ * Projects geographic coordinates (stops + live user GPS) into bounded SVG map coordinates
+ * while preserving geographic aspect ratio around mean latitude.
+ */
+export function projectGeoPointsToViewport(
+  points: readonly (GeoPoint | null | undefined)[],
+  width = 340,
+  height = 216,
+  padX = 30,
+  padY = 28,
+): (ProjectedMapPoint | null)[] {
+  const valid = points.filter(isValidGeoPoint);
+  const firstValid = valid[0];
+  if (!firstValid) {
+    return points.map(() => null);
+  }
+
+  let minLat = firstValid.lat;
+  let maxLat = firstValid.lat;
+  let minLng = firstValid.lng;
+  let maxLng = firstValid.lng;
+  for (const pt of valid) {
+    if (pt.lat < minLat) minLat = pt.lat;
+    if (pt.lat > maxLat) maxLat = pt.lat;
+    if (pt.lng < minLng) minLng = pt.lng;
+    if (pt.lng > maxLng) maxLng = pt.lng;
+  }
+
+  const midLatRad = (((minLat + maxLat) / 2) * Math.PI) / 180;
+  const lngScale = Math.max(0.35, Math.cos(midLatRad));
+
+  const spanX = Math.max(0.006, (maxLng - minLng) * lngScale);
+  const spanY = Math.max(0.006, maxLat - minLat);
+  const usableW = Math.max(40, width - padX * 2);
+  const usableH = Math.max(40, height - padY * 2);
+  const uniformScale = Math.min(usableW / spanX, usableH / spanY);
+
+  const projectedSpanX = spanX * uniformScale;
+  const projectedSpanY = spanY * uniformScale;
+  const offsetX = padX + (usableW - projectedSpanX) / 2;
+  const offsetY = padY + (usableH - projectedSpanY) / 2;
+  const centerLng = (minLng + maxLng) / 2;
+  const centerLat = (minLat + maxLat) / 2;
+
+  return points.map((pt) => {
+    if (!isValidGeoPoint(pt)) return null;
+    const x =
+      width / 2 +
+      (pt.lng - centerLng) * lngScale * uniformScale +
+      (offsetX - padX - (usableW - projectedSpanX) / 2);
+    const y =
+      height / 2 -
+      (pt.lat - centerLat) * uniformScale +
+      (offsetY - padY - (usableH - projectedSpanY) / 2);
+    return {
+      x: Math.round(Math.max(16, Math.min(width - 16, x)) * 10) / 10,
+      y: Math.round(Math.max(16, Math.min(height - 16, y)) * 10) / 10,
+    };
+  });
 }

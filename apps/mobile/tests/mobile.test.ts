@@ -13,6 +13,7 @@ import {
   getLineBadgeStyle,
   getRouteTotalStops,
   matchLiveJourneyProgress,
+  projectGeoPointsToViewport,
   sortJourneyOptions,
 } from '../src/features/journey/route-helpers';
 import {
@@ -1210,5 +1211,21 @@ describe('mobile services and state', () => {
     await useSessionStore.getState().hydratePreferences(storage);
     expect(useSessionStore.getState().authUser).toBeNull();
     expect(useSessionStore.getState().authLockPending).toBe(false);
+  });
+
+  it('projects route coordinates & live GPS into bounded map viewport accurately', () => {
+    const [p0, p1, p2] = projectGeoPointsToViewport([
+      { lat: 28.6045, lng: 77.081 },
+      { lat: 28.6328, lng: 77.2197 },
+      null,
+    ]);
+    expect(p0).not.toBeNull();
+    expect(p1).not.toBeNull();
+    expect(p2).toBeNull();
+    if (!p0 || !p1) {
+      throw new Error('Expected valid projected map coordinates');
+    }
+    expect(p0.x).toBeLessThan(p1.x);
+    expect(p0.y).toBeGreaterThan(p1.y);
   });
 });
