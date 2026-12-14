@@ -10,7 +10,7 @@ import { z } from 'zod';
 import type { CityAdapterRegistry, TransitSegment } from './city-adapter.js';
 import { StaticCityTransitAdapter } from './static-city-adapter.js';
 
-const FeedSegmentSchema: z.ZodType<TransitSegment> = z.object({
+const FeedSegmentSchema = z.object({
   lineId: z.string().min(1).max(80),
   fromStationId: z.string().min(1).max(80),
   toStationId: z.string().min(1).max(80),
@@ -75,7 +75,24 @@ export function applyCityCatalogFeed(
     };
 
     const stations: StationSummary[] = entry.stations;
-    const segments: TransitSegment[] = entry.segments;
+    const segments: TransitSegment[] = [];
+    for (const seg of entry.segments) {
+      if (
+        typeof seg.lineId === 'string' &&
+        typeof seg.fromStationId === 'string' &&
+        typeof seg.toStationId === 'string' &&
+        typeof seg.estimatedMinutes === 'number' &&
+        typeof seg.stepFree === 'boolean'
+      ) {
+        segments.push({
+          lineId: seg.lineId,
+          fromStationId: seg.fromStationId,
+          toStationId: seg.toStationId,
+          estimatedMinutes: seg.estimatedMinutes,
+          stepFree: seg.stepFree,
+        });
+      }
+    }
 
     registry.register(
       new StaticCityTransitAdapter({
