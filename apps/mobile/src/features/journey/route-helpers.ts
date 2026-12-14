@@ -850,6 +850,7 @@ export interface SlippyMapTile {
 
 export interface SlippyMapLayout {
   readonly zoom: number;
+  readonly center: GeoPoint | null;
   readonly tiles: readonly SlippyMapTile[];
   readonly points: readonly (ProjectedMapPoint | null)[];
 }
@@ -865,9 +866,33 @@ function latToWorldY(lat: number, zoom: number): number {
   return ratio * 256 * Math.pow(2, zoom);
 }
 
+export function worldXToLng(worldX: number, zoom: number): number {
+  return (worldX / (256 * Math.pow(2, zoom))) * 360 - 180;
+}
+
+export function worldYToLat(worldY: number, zoom: number): number {
+  const n = Math.PI - (2 * Math.PI * worldY) / (256 * Math.pow(2, zoom));
+  const lat = (180 / Math.PI) * Math.atan(0.5 * (Math.exp(n) - Math.exp(-n)));
+  return Math.max(-85, Math.min(85, lat));
+}
+
+export function shiftGeoCenterByPixels(
+  center: GeoPoint,
+  dxPixels: number,
+  dyPixels: number,
+  zoom: number,
+): GeoPoint {
+  const nextWorldX = lngToWorldX(center.lng, zoom) - dxPixels;
+  const nextWorldY = latToWorldY(center.lat, zoom) - dyPixels;
+  return {
+    lat: worldYToLat(nextWorldY, zoom),
+    lng: worldXToLng(nextWorldX, zoom),
+  };
+}
+
 /**
- * Computes Web Mercator raster tiles + exact pixel coordinates for real street-map rendering
- * (Google Maps / Ola / Uber / Rapido style) with zero native map SDK dependency.
+ * Computes Web Mercator raster tiles + exact pixel coordinates for key-free public street maps
+ * (ArcGIS World Street / Dark Gray Canvas) with zero API key requirement.
  */
 export function computeSlippyMapLayout(params: {
   readonly points: readonly (GeoPoint | null | undefined)[];
@@ -883,6 +908,7 @@ export function computeSlippyMapLayout(params: {
   if (valid.length === 0 && !hasCenterOverride) {
     return {
       zoom: 12,
+      center: null,
       tiles: [],
       points: params.points.map(() => null),
     };
@@ -893,7 +919,7 @@ export function computeSlippyMapLayout(params: {
   let centerWorldY: number;
 
   if (hasCenterOverride) {
-    chosenZoom = fixedZoom ?? 14;
+    chosenZoom = Math.max(10, Math.min(18, Math.round(fixedZoom ?? 14)));
     centerWorldX = lngToWorldX(centerOverride.lng, chosenZoom);
     centerWorldY = latToWorldY(centerOverride.lat, chosenZoom);
   } else {
@@ -901,6 +927,7 @@ export function computeSlippyMapLayout(params: {
     if (!first) {
       return {
         zoom: 12,
+        center: null,
         tiles: [],
         points: params.points.map(() => null),
       };
@@ -917,7 +944,7 @@ export function computeSlippyMapLayout(params: {
     }
 
     if (fixedZoom !== undefined) {
-      chosenZoom = fixedZoom;
+      chosenZoom = Math.max(10, Math.min(18, Math.round(fixedZoom)));
     } else if (valid.length > 1) {
       const usableW = Math.max(80, width - 76);
       const usableH = Math.max(80, height - 76);
@@ -944,11 +971,13 @@ export function computeSlippyMapLayout(params: {
   const txEnd = Math.min(maxTileIdx, Math.floor((originX + width) / 256));
   const tyStart = Math.max(0, Math.floor(originY / 256));
   const tyEnd = Math.min(maxTileIdx, Math.floor((originY + height) / 256));
-  const styleSlug = dark ? 'dark_all' : 'voyager';
 
   const tiles: SlippyMapTile[] = [];
   for (let tx = txStart; tx <= txEnd; tx++) {
     for (let ty = tyStart; ty <= tyEnd; ty++) {
+      const url = dark
+        ? `https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/${chosenZoom}/${ty}/${tx}`
+        : `https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/${chosenZoom}/${ty}/${tx}`;
       tiles.push({
         key: `${chosenZoom}-${tx}-${ty}`,
         zoom: chosenZoom,
@@ -956,7 +985,7 @@ export function computeSlippyMapLayout(params: {
         tileY: ty,
         left: Math.round(tx * 256 - originX),
         top: Math.round(ty * 256 - originY),
-        url: `https://basemaps.cartocdn.com/rastertiles/${styleSlug}/${chosenZoom}/${tx}/${ty}.png`,
+        url,
       });
     }
   }
@@ -969,5 +998,13 @@ export function computeSlippyMapLayout(params: {
     };
   });
 
-  return { zoom: chosenZoom, tiles, points: projected };
+  return {
+    zoom: chosenZoom,
+    center: {
+      lat: worldYToLat(centerWorldY, chosenZoom),
+      lng: worldXToLng(centerWorldX, chosenZoom),
+    },
+    tiles,
+    points: projected,
+  };
 }

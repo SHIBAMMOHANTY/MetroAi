@@ -118,7 +118,7 @@ export default function RouteDetailsScreen() {
     ? savedRoutes.some((r) => r.routeId === selectedRouteOption.routeId)
     : false;
 
-  const [mapCollapsed, setMapCollapsed] = useState(false);
+  const [mapCollapsed, setMapCollapsed] = useState(true);
   const [mapExpanded, setMapExpanded] = useState(false);
   const scrollRef = useRef<ComponentRef<typeof ScrollView> | null>(null);
 
@@ -143,23 +143,29 @@ export default function RouteDetailsScreen() {
 
   const handleDetailsScroll = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
     const y = e.nativeEvent.contentOffset.y;
-    if (y > 48 && !mapCollapsed) {
+    if (y > 56 && !mapCollapsed) {
       setMapCollapsed(true);
-    } else if (y <= 14 && mapCollapsed) {
-      setMapCollapsed(false);
     }
   };
 
   const revealRouteMap = async () => {
-    setMapCollapsed(false);
-    setMapExpanded((prev) => (mapCollapsed ? false : !prev));
-    scrollRef.current?.scrollTo({ y: 0, animated: true });
-    const status = await expoPermissionAdapter.getForegroundLocationStatus();
-    if (status === 'foreground_only' || status === 'precise_granted') {
-      const pos = await expoPermissionAdapter.getCurrentCoords();
-      if (pos) {
-        setLastKnownCoords({ lat: pos.lat, lng: pos.lng, speedMps: null, updatedAt: Date.now() });
+    if (mapCollapsed) {
+      setMapCollapsed(false);
+      scrollRef.current?.scrollTo({ y: 0, animated: true });
+      const status = await expoPermissionAdapter.getForegroundLocationStatus();
+      if (status === 'foreground_only' || status === 'precise_granted') {
+        const pos = await expoPermissionAdapter.getCurrentCoords();
+        if (pos) {
+          setLastKnownCoords({
+            lat: pos.lat,
+            lng: pos.lng,
+            speedMps: null,
+            updatedAt: Date.now(),
+          });
+        }
       }
+    } else {
+      setMapExpanded((prev) => !prev);
     }
   };
 
@@ -214,7 +220,7 @@ export default function RouteDetailsScreen() {
             >
               <Ionicons name="map" size={14} color="#FFFFFF" />
               <Text style={styles.mapHeaderBtnText}>
-                {mapCollapsed ? 'Map' : mapExpanded ? 'Compact' : 'Expand'}
+                {mapCollapsed ? 'Show Map' : mapExpanded ? 'Compact' : 'Expand'}
               </Text>
             </Pressable>
           ) : (
@@ -254,8 +260,13 @@ export default function RouteDetailsScreen() {
               nextStopName={liveMatch?.nextStop?.name ?? null}
               onToggleExpand={() => setMapExpanded((v) => !v)}
               onToggleCollapse={() => {
-                setMapCollapsed(false);
-                scrollRef.current?.scrollTo({ y: 0, animated: true });
+                setMapCollapsed((prev) => {
+                  const next = !prev;
+                  if (!next) {
+                    scrollRef.current?.scrollTo({ y: 0, animated: true });
+                  }
+                  return next;
+                });
               }}
               onPressGpsScan={() => void revealRouteMap()}
               onPressOpenInterchange={() => {

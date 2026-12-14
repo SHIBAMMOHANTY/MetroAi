@@ -4,10 +4,19 @@ import type { SupportedLocale } from '@metroai/domain';
 import { useQuery } from '@tanstack/react-query';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import * as Location from 'expo-location';
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Image, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Image,
+  Modal,
+  PanResponder,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import Svg, { Circle, G, Line, Polyline, Rect, Text as SvgText } from 'react-native-svg';
+import Svg, { Circle, G, Line, Polygon, Polyline, Rect, Text as SvgText } from 'react-native-svg';
 import {
   buildIndoorShortestPathPlan,
   getStepTextByLocale,
@@ -80,6 +89,102 @@ export function InterchangeArModal({
   const [autoVoiceWalk, setAutoVoiceWalk] = useState(true);
   const [headingDeg, setHeadingDeg] = useState<number | null>(null);
   const [gpsAccuracyMeters, setGpsAccuracyMeters] = useState<number | null>(null);
+  const [mapIs3D, setMapIs3D] = useState(true);
+  const [mapLayerStreet, setMapLayerStreet] = useState(false);
+  const [mapPan, setMapPan] = useState({ x: 0, y: 0 });
+  const [mapScale, setMapScale] = useState(1);
+
+  const mapGestureRef = useRef({
+    panX: 0,
+    panY: 0,
+    scale: 1,
+    startPanX: 0,
+    startPanY: 0,
+    startScale: 1,
+    pinchStartDist: null as number | null,
+    startPageX: 0,
+    startPageY: 0,
+    lastTouches: 0,
+  });
+  mapGestureRef.current.panX = mapPan.x;
+  mapGestureRef.current.panY = mapPan.y;
+  mapGestureRef.current.scale = mapScale;
+
+  const indoorPanResponder = useMemo(
+    () =>
+      PanResponder.create({
+        onStartShouldSetPanResponder: () => true,
+        onMoveShouldSetPanResponder: () => true,
+        onPanResponderTerminationRequest: () => false,
+        onPanResponderGrant: (evt) => {
+          const touches = evt.nativeEvent.touches;
+          const g = mapGestureRef.current;
+          g.startPanX = g.panX;
+          g.startPanY = g.panY;
+          g.startScale = g.scale;
+          if (touches.length >= 2 && touches[0] && touches[1]) {
+            g.pinchStartDist = Math.max(
+              14,
+              Math.hypot(touches[0].pageX - touches[1].pageX, touches[0].pageY - touches[1].pageY),
+            );
+            g.lastTouches = 2;
+          } else if (touches[0]) {
+            g.pinchStartDist = null;
+            g.startPageX = touches[0].pageX;
+            g.startPageY = touches[0].pageY;
+            g.lastTouches = 1;
+          }
+        },
+        onPanResponderMove: (evt) => {
+          const touches = evt.nativeEvent.touches;
+          const g = mapGestureRef.current;
+          if (touches.length >= 2 && touches[0] && touches[1]) {
+            const dist = Math.hypot(
+              touches[0].pageX - touches[1].pageX,
+              touches[0].pageY - touches[1].pageY,
+            );
+            if (!g.pinchStartDist || g.lastTouches < 2) {
+              g.pinchStartDist = Math.max(14, dist);
+              g.startScale = g.scale;
+              g.lastTouches = 2;
+              return;
+            }
+            const nextScale = Math.max(
+              0.85,
+              Math.min(2.4, g.startScale * (dist / g.pinchStartDist)),
+            );
+            setMapScale(nextScale);
+            return;
+          }
+          if (touches.length === 1 && touches[0]) {
+            if (g.lastTouches >= 2) {
+              g.startPanX = g.panX;
+              g.startPanY = g.panY;
+              g.startPageX = touches[0].pageX;
+              g.startPageY = touches[0].pageY;
+              g.pinchStartDist = null;
+              g.lastTouches = 1;
+              return;
+            }
+            const dx = touches[0].pageX - g.startPageX;
+            const dy = touches[0].pageY - g.startPageY;
+            setMapPan({
+              x: Math.max(-110, Math.min(110, g.startPanX + dx)),
+              y: Math.max(-75, Math.min(75, g.startPanY + dy)),
+            });
+          }
+        },
+        onPanResponderRelease: () => {
+          mapGestureRef.current.pinchStartDist = null;
+          mapGestureRef.current.lastTouches = 0;
+        },
+        onPanResponderTerminate: () => {
+          mapGestureRef.current.pinchStartDist = null;
+          mapGestureRef.current.lastTouches = 0;
+        },
+      }),
+    [],
+  );
 
   const fromStyle = getLineBadgeStyle(
     target?.fromLineId ?? null,
@@ -152,6 +257,8 @@ export function InterchangeArModal({
     setGuideMode('transfer_or_exit');
     setActiveStepIdx(0);
     setAutoVoiceWalk(true);
+    setMapPan({ x: 0, y: 0 });
+    setMapScale(1);
   }, [visible, target?.stationName, target?.stationId]);
 
   // Track live GPS position continuously while the interchange shortest-path map is open
@@ -294,10 +401,31 @@ export function InterchangeArModal({
 
   const fromPlatformText =
     target.fromPlatformLabel ?? arrivalPlatformMeta?.platformLabel ?? 'PF 1 (Est.)';
-  const toPlatformText = isInterchange
+  const rawToPlatformText = isInterchange
     ? (target.toPlatformLabel ?? targetPlatformMeta?.platformLabel ?? 'PF 2 (Est.)')
     : 'Exit Gate';
+  const toPlatformText =
+    isInterchange && !target.toPlatformLabel && rawToPlatformText === fromPlatformText
+      ? fromPlatformText === 'PF 1 (Est.)'
+        ? 'PF 2 (Est.)'
+        : 'PF 1 (Est.)'
+      : rawToPlatformText;
   const nextBoardInMin = targetPlatformMeta?.upcomingMinutes[0] ?? null;
+
+  const scaleStepMeter = Math.max(15, Math.round(plan.totalDistanceMeters / 3));
+  const startNodePt = plan.nodes[0] ?? { x: 46, y: 42 };
+  const endNodePt = plan.nodes[plan.nodes.length - 1] ?? { x: 266, y: 150 };
+  const liftNodePt = plan.nodes[1] ?? { x: 145, y: 86 };
+  const stairsNodePt = plan.nodes[2] ?? { x: 215, y: 120 };
+
+  const refreshManualGpsLock = useCallback(async () => {
+    const status = await expoPermissionAdapter.getForegroundLocationStatus();
+    if (status !== 'foreground_only' && status !== 'precise_granted') return;
+    const pos = await expoPermissionAdapter.getCurrentCoords();
+    if (pos) {
+      setLastKnownCoords({ lat: pos.lat, lng: pos.lng, speedMps: null, updatedAt: Date.now() });
+    }
+  }, [setLastKnownCoords]);
 
   const liveStationDistanceMeters =
     lastKnownCoords &&
@@ -329,32 +457,38 @@ export function InterchangeArModal({
   return (
     <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
       <SafeAreaView
-        style={[styles.safe, { backgroundColor: colors.background }]}
+        style={[styles.safe, { backgroundColor: isDark ? colors.background : '#F8FAFC' }]}
         edges={['top', 'bottom']}
       >
+        {/* TOP NAVIGATION HEADER */}
         <View style={styles.topBar}>
           <Pressable
             accessibilityRole="button"
+            accessibilityLabel="Back"
             onPress={onClose}
             style={[
               styles.iconBtn,
-              { backgroundColor: colors.surface, borderColor: colors.border, borderWidth: 1 },
+              {
+                backgroundColor: colors.surface,
+                borderColor: colors.border,
+              },
             ]}
           >
-            <Ionicons name="close" size={22} color={colors.textPrimary} />
+            <Ionicons name="arrow-back" size={20} color={colors.textPrimary} />
           </Pressable>
 
           <View style={styles.topTitleWrap}>
-            <Text style={[styles.topKicker, { color: colors.textSecondary }]}>
-              {isInterchange ? 'SHORTEST INTERCHANGE PATH' : 'SHORTEST EXIT & CAB PATH'}
-            </Text>
             <Text style={[styles.topTitle, { color: colors.textPrimary }]} numberOfLines={1}>
               {target.stationName}
+            </Text>
+            <Text style={[styles.topKicker, { color: colors.textSecondary }]}>
+              {isInterchange ? 'Shortest Interchange Path' : 'Shortest Exit & Cab Path'}
             </Text>
           </View>
 
           <Pressable
             accessibilityRole="button"
+            accessibilityLabel={voiceEnabled ? 'Mute voice guide' : 'Unmute voice guide'}
             onPress={() => {
               if (voiceEnabled) stopVoiceGuidance();
               onToggleVoice();
@@ -362,25 +496,24 @@ export function InterchangeArModal({
             style={[
               styles.voiceBtn,
               {
-                backgroundColor: voiceEnabled ? '#0F172A' : colors.surface,
+                backgroundColor: colors.surface,
                 borderColor: colors.border,
-                borderWidth: 1,
               },
             ]}
           >
             <Ionicons
               name={voiceEnabled ? 'volume-high' : 'volume-mute'}
-              size={18}
-              color={voiceEnabled ? '#FFFFFF' : colors.textPrimary}
+              size={19}
+              color={colors.textPrimary}
             />
           </Pressable>
         </View>
 
-        {/* Destination Target Switcher: Platform Transfer / Exit vs Cab Pickup */}
+        {/* SEGMENTED MODE SWITCHER: PLATFORM TRANSFER VS CAB & AUTO LANE */}
         <View
           style={[
             styles.modeSwitchRow,
-            { backgroundColor: colors.surface, borderColor: colors.border, borderWidth: 1 },
+            { backgroundColor: colors.surface, borderColor: colors.border },
           ]}
         >
           <Pressable
@@ -399,7 +532,7 @@ export function InterchangeArModal({
             <Ionicons
               name={isInterchange ? 'swap-horizontal' : 'exit-outline'}
               size={15}
-              color={guideMode === 'transfer_or_exit' ? '#FFFFFF' : colors.textSecondary}
+              color={guideMode === 'transfer_or_exit' ? '#FFFFFF' : colors.textPrimary}
             />
             <Text
               style={[
@@ -426,7 +559,7 @@ export function InterchangeArModal({
             <Ionicons
               name="car-sport-outline"
               size={15}
-              color={guideMode === 'cab_pickup' ? '#FFFFFF' : colors.textSecondary}
+              color={guideMode === 'cab_pickup' ? '#FFFFFF' : colors.textPrimary}
             />
             <Text
               style={[
@@ -440,153 +573,117 @@ export function InterchangeArModal({
         </View>
 
         <ScrollView contentContainerStyle={styles.scrollBody} showsVerticalScrollIndicator={false}>
-          <View style={styles.transferStrip}>
-            <View style={[styles.lineTag, { backgroundColor: fromStyle.stripe }]}>
-              <Text style={styles.lineTagText}>{fromStyle.label}</Text>
-            </View>
-            {isInterchange ? (
-              <>
-                <Ionicons name="arrow-forward" size={16} color={colors.textSecondary} />
-                <View style={[styles.lineTag, { backgroundColor: toStyle.stripe }]}>
-                  <Text style={styles.lineTagText}>{toStyle.label}</Text>
-                </View>
-              </>
-            ) : null}
-            <View
-              style={[
-                styles.metaPill,
-                { backgroundColor: colors.surface, borderColor: colors.border, borderWidth: 1 },
-              ]}
-            >
-              <Text style={[styles.metaPillText, { color: colors.textPrimary }]}>
-                ~{plan.totalDistanceMeters}m · {plan.estimatedMinutes} min
-              </Text>
-            </View>
-          </View>
-
-          {/* LIVE GPS POSITION + PLATFORM NUMBER TRANSFER BANNER */}
-          <View
-            style={[
-              styles.platformGpsBanner,
-              { backgroundColor: colors.surface, borderColor: colors.border },
-            ]}
-          >
-            <View style={styles.platformRow}>
-              <View
-                style={[
-                  styles.pfBadge,
-                  { borderColor: fromStyle.stripe, backgroundColor: colors.chipSurface },
-                ]}
-              >
-                <Text style={[styles.pfBadgeLabel, { color: colors.textSecondary }]}>FROM</Text>
-                <Text style={[styles.pfBadgeValue, { color: colors.textPrimary }]}>
-                  {fromPlatformText}
-                </Text>
-              </View>
-              <Ionicons name="walk" size={16} color={colors.textSecondary} />
-              <View
-                style={[
-                  styles.pfBadge,
-                  { borderColor: activeColor, backgroundColor: `${activeColor}18` },
-                ]}
-              >
-                <Text style={[styles.pfBadgeLabel, { color: colors.textSecondary }]}>
-                  BOARD PLATFORM
-                </Text>
-                <Text style={[styles.pfBadgeValue, { color: colors.textPrimary }]}>
-                  {toPlatformText}
-                  {nextBoardInMin !== null ? ` · ~${nextBoardInMin}m` : ''}
-                </Text>
-              </View>
-            </View>
-
-            <View style={styles.gpsStatusStrip}>
-              <View style={styles.gpsPulseDot} />
-              <Text
-                numberOfLines={1}
-                style={[styles.gpsStatusText, { color: colors.textSecondary }]}
-              >
-                {lastKnownCoords
-                  ? `GPS ${lastKnownCoords.lat.toFixed(4)}, ${lastKnownCoords.lng.toFixed(4)}${
-                      liveStationDistanceMeters !== null
-                        ? ` · ${formatDistanceCompact(liveStationDistanceMeters)} from station`
-                        : ''
-                    }${gpsAccuracyMeters !== null ? ` (±${gpsAccuracyMeters}m)` : ''}`
-                  : 'Waiting for GPS lock inside station concourse...'}
-              </Text>
-            </View>
-          </View>
-
+          {/* FULL-WIDTH INTERACTIVE ARCHITECTURAL 3D INDOOR / STREET MAP HERO OR LIVE CAMERA AR */}
           {viewMode === '2d' ? (
             <View
-              style={[
-                styles.mapSectionCard,
-                { backgroundColor: colors.surface, borderColor: colors.border },
-              ]}
+              style={[styles.heroMapContainer, { backgroundColor: isDark ? '#18181B' : '#E2E8F0' }]}
             >
-              <View style={styles.mapHeaderRow}>
-                <View style={styles.mapHeaderLeft}>
-                  <Text style={[styles.mapKicker, { color: colors.textSecondary }]}>
-                    {plan.sourceKind === 'verified_indoor_graph'
-                      ? 'VERIFIED INDOOR SHORTEST PATH'
-                      : 'LIVE STREET & PLATFORM PATH'}
-                  </Text>
-                  <Text
-                    style={[styles.mapHeading, { color: colors.textPrimary }]}
-                    numberOfLines={1}
-                  >
-                    Follow highlighted path · ~{plan.totalDistanceMeters}m
-                  </Text>
-                </View>
-
-                {/* CORNER BUTTON: OPEN AR MODE */}
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel="Open AR Mode"
-                  onPress={() => setViewMode('ar')}
-                  style={[
-                    styles.arCornerBtn,
-                    { backgroundColor: '#0F172A', borderColor: '#334155' },
-                  ]}
-                >
-                  <Ionicons name="camera" size={14} color="#FFFFFF" />
-                  <Text style={styles.arCornerBtnText}>Open AR Mode</Text>
-                </Pressable>
-              </View>
-
               <View
+                {...indoorPanResponder.panHandlers}
                 style={[
-                  styles.svgMapFrame,
+                  styles.heroMapCanvas,
                   {
-                    height: 192,
-                    backgroundColor: isDark ? '#1E293B' : '#E8EEF5',
-                    borderColor: colors.border,
-                    borderWidth: 1,
-                    position: 'relative',
+                    transform: [
+                      { translateX: mapPan.x },
+                      { translateY: mapPan.y },
+                      { scale: mapScale },
+                      ...(mapIs3D ? [{ perspective: 900 }, { rotateX: '10deg' }] : []),
+                    ],
                   },
                 ]}
               >
-                {interchangeSlippy.tiles.map((tile) => (
-                  <Image
-                    key={tile.key}
-                    source={{ uri: tile.url }}
-                    style={{
-                      position: 'absolute',
-                      left: tile.left,
-                      top: tile.top,
-                      width: 256,
-                      height: 256,
-                    }}
-                    resizeMode="cover"
-                  />
-                ))}
+                {mapLayerStreet
+                  ? interchangeSlippy.tiles.map((tile) => (
+                      <Image
+                        key={tile.key}
+                        source={{ uri: tile.url }}
+                        style={{
+                          position: 'absolute',
+                          left: tile.left,
+                          top: tile.top,
+                          width: 256,
+                          height: 256,
+                          opacity: 0.72,
+                        }}
+                        resizeMode="cover"
+                      />
+                    ))
+                  : null}
+
                 <Svg
                   width="100%"
-                  height={192}
-                  viewBox="0 0 320 190"
+                  height="100%"
+                  viewBox="0 0 320 205"
                   style={StyleSheet.absoluteFill}
+                  pointerEvents="none"
                 >
-                  {/* Longer alternate/decoy corridors so the shortest path stands out */}
+                  {/* 3D Architectural Concourse Floor & Colored Platform Track Zones */}
+                  {!mapLayerStreet ? (
+                    <>
+                      <Rect
+                        x="0"
+                        y="0"
+                        width="320"
+                        height="205"
+                        fill={isDark ? '#1E293B' : '#EAECEF'}
+                      />
+                      {/* Left Origin Line Platform Track Band */}
+                      <Polygon
+                        points="0,0 78,0 44,205 0,205"
+                        fill={fromStyle.stripe}
+                        fillOpacity={isDark ? 0.25 : 0.2}
+                      />
+                      <Line
+                        x1="28"
+                        y1="0"
+                        x2="6"
+                        y2="205"
+                        stroke="#FFFFFF"
+                        strokeOpacity={0.65}
+                        strokeWidth="3"
+                      />
+                      {/* Right Target Line Platform Track Band */}
+                      <Polygon
+                        points="262,0 320,0 320,205 224,205"
+                        fill={activeColor}
+                        fillOpacity={isDark ? 0.28 : 0.22}
+                      />
+                      <Line
+                        x1="286"
+                        y1="0"
+                        x2="256"
+                        y2="205"
+                        stroke="#FFFFFF"
+                        strokeOpacity={0.65}
+                        strokeWidth="3"
+                      />
+                      {/* Architectural Concourse Rooms / Escalator Wells */}
+                      <Polygon
+                        points="66,22 252,22 240,168 54,168"
+                        fill={isDark ? '#273549' : '#F8FAFC'}
+                        stroke={isDark ? '#475569' : '#CBD5E1'}
+                        strokeWidth="2"
+                      />
+                      <Rect
+                        x="95"
+                        y="64"
+                        width="58"
+                        height="42"
+                        rx="4"
+                        fill={isDark ? '#1E293B' : '#E2E8F0'}
+                      />
+                      <Rect
+                        x="170"
+                        y="82"
+                        width="52"
+                        height="38"
+                        rx="4"
+                        fill={isDark ? '#1E293B' : '#E2E8F0'}
+                      />
+                    </>
+                  ) : null}
+
+                  {/* Alternate longer corridor hint */}
                   {plan.decoyEdges.map((edge, idx) => (
                     <Line
                       key={`decoy-${idx}`}
@@ -594,306 +691,602 @@ export function InterchangeArModal({
                       y1={edge.y1}
                       x2={edge.x2}
                       y2={edge.y2}
-                      stroke="rgba(100,116,139,0.35)"
+                      stroke={isDark ? 'rgba(148,163,184,0.35)' : 'rgba(100,116,139,0.28)'}
                       strokeWidth="3"
                       strokeDasharray="5,5"
                     />
                   ))}
 
-                  {/* Outer white casing + Highlighted Shortest Path polyline */}
+                  {/* Outer crisp white halo + Glowing Royal-Blue Shortest Path */}
                   <Polyline
                     points={polylinePoints}
                     fill="none"
                     stroke="#FFFFFF"
-                    strokeOpacity={0.9}
-                    strokeWidth="9"
+                    strokeWidth="12"
                     strokeLinecap="round"
                     strokeLinejoin="round"
                   />
                   <Polyline
                     points={polylinePoints}
                     fill="none"
-                    stroke={activeColor}
-                    strokeWidth="4.5"
+                    stroke="#2563EB"
+                    strokeWidth="6.5"
                     strokeLinecap="round"
                     strokeLinejoin="round"
                   />
 
-                  {/* Distance markers on corridor segments */}
+                  {/* White directional chevrons along corridor */}
                   {plan.nodes.slice(0, -1).map((node, idx) => {
                     const nextNode = plan.nodes[idx + 1];
                     if (!nextNode) return null;
                     const mx = Math.round((node.x + nextNode.x) / 2);
-                    const my = Math.round((node.y + nextNode.y) / 2) - 8;
-                    const dist = plan.steps[idx]?.distanceMeters ?? 20;
+                    const my = Math.round((node.y + nextNode.y) / 2);
                     return (
-                      <G key={`dist-${node.id}`}>
-                        <Rect
-                          x={mx - 16}
-                          y={my - 9}
-                          width="32"
-                          height="16"
-                          rx="8"
-                          fill="#0F172A"
-                          stroke={activeColor}
-                          strokeWidth="1"
-                        />
-                        <SvgText
-                          x={mx}
-                          y={my + 2}
-                          fontSize="9"
-                          fontWeight="700"
-                          fill="#F8FAFC"
-                          textAnchor="middle"
-                        >
-                          {dist}m
-                        </SvgText>
-                      </G>
+                      <SvgText
+                        key={`chev-${node.id}`}
+                        x={mx}
+                        y={my + 3}
+                        fontSize="9.5"
+                        fontWeight="900"
+                        fill="#FFFFFF"
+                        textAnchor="middle"
+                      >
+                        »
+                      </SvgText>
                     );
                   })}
 
-                  {/* Corridor nodes & live GPS YOU pulse indicator */}
-                  {plan.nodes.map((node, idx) => {
-                    const isCurrent = idx === activeNodeIdx;
-                    const isDone = idx < activeNodeIdx;
-                    const isTargetEnd = idx === plan.nodes.length - 1;
-                    const captionLabel = isTargetEnd
-                      ? `${node.shortLabel} (${toPlatformText})`
-                      : node.shortLabel;
-                    return (
-                      <G key={node.id}>
-                        {isCurrent ? (
-                          <>
-                            <Circle
-                              cx={node.x}
-                              cy={node.y}
-                              r="18"
-                              fill="#3B82F6"
-                              fillOpacity={0.3}
-                            />
-                            <Circle
-                              cx={node.x}
-                              cy={node.y}
-                              r="13"
-                              fill={activeColor}
-                              fillOpacity={0.38}
-                            />
-                          </>
-                        ) : null}
-                        <Circle
-                          cx={node.x}
-                          cy={node.y}
-                          r={isCurrent ? '10.5' : '9'}
-                          fill={isCurrent ? '#2563EB' : isDone ? activeColor : '#334155'}
-                          stroke="#FFFFFF"
-                          strokeWidth={isCurrent ? '2.5' : '1.5'}
-                        />
-                        <SvgText
-                          x={node.x}
-                          y={node.y + 3.5}
-                          fontSize={isCurrent ? '7' : '8.5'}
-                          fontWeight="800"
-                          fill="#FFFFFF"
-                          textAnchor="middle"
-                        >
-                          {isCurrent ? 'YOU' : idx + 1}
-                        </SvgText>
-                        <SvgText
-                          x={node.x}
-                          y={node.y + (node.y < 75 ? -15 : 22)}
-                          fontSize="9"
-                          fontWeight={isCurrent || isTargetEnd ? '800' : '600'}
-                          fill={isCurrent || isTargetEnd ? '#FFFFFF' : '#CBD5E1'}
-                          textAnchor="middle"
-                        >
-                          {captionLabel}
-                        </SvgText>
-                      </G>
-                    );
-                  })}
+                  {/* Architectural Lift & Stairs Facility Icons */}
+                  <G>
+                    <Rect
+                      x={liftNodePt.x - 10}
+                      y={liftNodePt.y + 12}
+                      width="20"
+                      height="20"
+                      rx="5"
+                      fill="#334155"
+                      stroke="#FFFFFF"
+                      strokeWidth="1.4"
+                    />
+                    <SvgText
+                      x={liftNodePt.x}
+                      y={liftNodePt.y + 25}
+                      fontSize="8.5"
+                      fontWeight="800"
+                      fill="#FFFFFF"
+                      textAnchor="middle"
+                    >
+                      ⇅
+                    </SvgText>
+                  </G>
+                  <G>
+                    <Rect
+                      x={stairsNodePt.x - 10}
+                      y={stairsNodePt.y + 10}
+                      width="20"
+                      height="20"
+                      rx="5"
+                      fill="#334155"
+                      stroke="#FFFFFF"
+                      strokeWidth="1.4"
+                    />
+                    <SvgText
+                      x={stairsNodePt.x}
+                      y={stairsNodePt.y + 23.5}
+                      fontSize="8"
+                      fontWeight="800"
+                      fill="#FFFFFF"
+                      textAnchor="middle"
+                    >
+                      Steps
+                    </SvgText>
+                  </G>
+
+                  {/* Start Node Ring + Active Location */}
+                  <Circle
+                    cx={startNodePt.x}
+                    cy={startNodePt.y}
+                    r="11"
+                    fill="#2563EB"
+                    fillOpacity={0.2}
+                  />
+                  <Circle
+                    cx={startNodePt.x}
+                    cy={startNodePt.y}
+                    r="6.5"
+                    fill="#2563EB"
+                    stroke="#FFFFFF"
+                    strokeWidth="2.5"
+                  />
+
+                  {/* Current active GPS/step ring */}
+                  {activeNode && activeNodeIdx > 0 && activeNodeIdx < plan.nodes.length - 1 ? (
+                    <Circle
+                      cx={activeNode.x}
+                      cy={activeNode.y}
+                      r="8"
+                      fill="#16A34A"
+                      stroke="#FFFFFF"
+                      strokeWidth="2.2"
+                    />
+                  ) : null}
+
+                  {/* Destination Platform Ring */}
+                  <Circle
+                    cx={endNodePt.x}
+                    cy={endNodePt.y}
+                    r="11"
+                    fill="#2563EB"
+                    fillOpacity={0.22}
+                  />
+                  <Circle
+                    cx={endNodePt.x}
+                    cy={endNodePt.y}
+                    r="6.5"
+                    fill="#FFFFFF"
+                    stroke="#2563EB"
+                    strokeWidth="3.2"
+                  />
                 </Svg>
-              </View>
 
-              <View style={styles.mapLegendRow}>
-                <Text style={[styles.mapHint, { color: colors.textSecondary }]}>
-                  {plan.confidenceNote}
-                </Text>
-                {activeNode ? (
+                {/* FLOATING START & TO PLATFORM CALLOUT BADGES */}
+                <View style={styles.startCalloutWrap} pointerEvents="none">
+                  <View style={styles.startBadgeDark}>
+                    <Text style={styles.startBadgeText}>Start</Text>
+                  </View>
+                  <View style={styles.startPfPill}>
+                    <Text style={styles.startPfText}>{fromPlatformText}</Text>
+                  </View>
+                </View>
+
+                <View style={styles.toCalloutCard} pointerEvents="none">
+                  <Text style={styles.toCalloutKicker}>To</Text>
+                  <Text style={styles.toCalloutPf}>{toPlatformText}</Text>
                   <View
                     style={[
-                      styles.nowAtPill,
-                      { borderColor: activeColor, backgroundColor: colors.chipSurface },
+                      styles.toLinePill,
+                      { backgroundColor: isInterchange ? toStyle.stripe : '#2563EB' },
                     ]}
                   >
-                    <View style={[styles.nowAtDot, { backgroundColor: activeColor }]} />
-                    <Text style={[styles.nowAtText, { color: colors.textPrimary }]}>
-                      {activeNode.label}
+                    <Text style={styles.toLineText}>
+                      {isInterchange ? toStyle.label : 'Exit & Cabs'}
                     </Text>
                   </View>
-                ) : null}
+                </View>
+              </View>
+
+              {/* RIGHT FLOATING MAP TOOLS STACK: LAYERS, 3D/2D, NAVIGATE */}
+              <View style={styles.mapToolsStack}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Toggle street map layer"
+                  onPress={() => setMapLayerStreet((v) => !v)}
+                  style={[
+                    styles.mapToolBtn,
+                    mapLayerStreet ? { backgroundColor: '#EFF6FF' } : undefined,
+                  ]}
+                >
+                  <Ionicons
+                    name="layers-outline"
+                    size={16}
+                    color={mapLayerStreet ? '#2563EB' : '#0F172A'}
+                  />
+                </Pressable>
+                <View style={styles.mapToolDivider} />
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Toggle 3D perspective"
+                  onPress={() => setMapIs3D((v) => !v)}
+                  style={[styles.mapToolBtn, mapIs3D ? { backgroundColor: '#EFF6FF' } : undefined]}
+                >
+                  <Text style={[styles.mapTool3DText, { color: mapIs3D ? '#2563EB' : '#0F172A' }]}>
+                    {mapIs3D ? '3D' : '2D'}
+                  </Text>
+                </Pressable>
+                <View style={styles.mapToolDivider} />
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Re-center indoor map"
+                  onPress={() => {
+                    setMapPan({ x: 0, y: 0 });
+                    setMapScale(1);
+                    setActiveStepIdx(0);
+                    speakCurrentStep(plan.steps[0]);
+                  }}
+                  style={styles.mapToolBtn}
+                >
+                  <Ionicons name="navigate-outline" size={16} color="#0F172A" />
+                </Pressable>
+              </View>
+
+              {/* BOTTOM-LEFT GPS TARGET + DISTANCE SCALE BAR (0  25  50  75m) */}
+              <View style={styles.mapBottomLeftDock} pointerEvents="box-none">
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Refresh live station GPS"
+                  onPress={() => {
+                    setMapPan({ x: 0, y: 0 });
+                    setMapScale(1);
+                    void refreshManualGpsLock();
+                  }}
+                  style={styles.mapLocateCircle}
+                >
+                  <Ionicons name="locate" size={17} color="#0F172A" />
+                </Pressable>
+
+                <View style={styles.scaleBarWrap} pointerEvents="none">
+                  <View style={styles.scaleLabelsRow}>
+                    <Text style={styles.scaleText}>0</Text>
+                    <Text style={styles.scaleText}>{scaleStepMeter}</Text>
+                    <Text style={styles.scaleText}>{scaleStepMeter * 2}</Text>
+                    <Text style={styles.scaleText}>{plan.totalDistanceMeters} m</Text>
+                  </View>
+                  <View style={styles.scaleLine}>
+                    <View style={styles.scaleTick} />
+                    <View style={styles.scaleTick} />
+                    <View style={styles.scaleTick} />
+                    <View style={styles.scaleTick} />
+                  </View>
+                </View>
               </View>
             </View>
           ) : (
-            <View style={styles.arViewport}>
-              {cameraPermission?.granted ? (
-                <CameraView style={StyleSheet.absoluteFill} facing="back" />
-              ) : (
-                <View style={styles.arPermissionFallback}>
-                  <Ionicons name="camera-outline" size={34} color="#93C5FD" />
-                  <Text style={styles.arFallbackTitle}>Camera permission enables AR view</Text>
-                  <Text style={styles.arFallbackBody}>
-                    See colored turn arrows & meter distances overlaid live over the station
-                    walkway.
+            <View style={styles.arViewportWrap}>
+              <View style={styles.arViewport}>
+                {cameraPermission?.granted ? (
+                  <CameraView style={StyleSheet.absoluteFill} facing="back" />
+                ) : (
+                  <View style={styles.arPermissionFallback}>
+                    <Ionicons name="camera-outline" size={34} color="#93C5FD" />
+                    <Text style={styles.arFallbackTitle}>Camera permission enables AR view</Text>
+                    <Text style={styles.arFallbackBody}>
+                      See colored turn arrows & meter distances overlaid live over the station
+                      walkway.
+                    </Text>
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={() => void requestCameraPermission()}
+                      style={styles.enableCamBtn}
+                    >
+                      <Text style={styles.enableCamText}>Enable Camera for AR</Text>
+                    </Pressable>
+                  </View>
+                )}
+
+                <View style={styles.arHudOverlay} pointerEvents="box-none">
+                  <View style={styles.arTopPills}>
+                    <View style={styles.hudChip}>
+                      <Ionicons name="compass" size={14} color="#60A5FA" />
+                      <Text style={styles.hudChipText}>
+                        {toPlatformText} · {headingDeg !== null ? `${headingDeg}°` : 'AR Compass'}
+                      </Text>
+                    </View>
+
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={() => setViewMode('2d')}
+                      style={styles.arExitCornerBtn}
+                    >
+                      <Ionicons name="map-outline" size={14} color="#FFFFFF" />
+                      <Text style={styles.arCornerBtnText}>Indoor Map</Text>
+                    </Pressable>
+                  </View>
+
+                  <View style={[styles.arDirectionChevronCard, { borderColor: activeColor }]}>
+                    <View style={[styles.arArrowCircle, { backgroundColor: activeColor }]}>
+                      <Ionicons
+                        name={getTurnIcon(currentStep?.turnType ?? 'straight')}
+                        size={28}
+                        color="#FFFFFF"
+                      />
+                    </View>
+                    <View style={styles.arDirBody}>
+                      <Text style={styles.arDirHeadline}>
+                        {currentStep?.distanceMeters ?? 20}m · {currentLocalized.headline}
+                      </Text>
+                      <Text style={styles.arDirSub}>{currentLocalized.voice}</Text>
+                    </View>
+                  </View>
+
+                  <Text style={styles.arSafetyNote}>
+                    Live AR HUD · Voice guides every turn automatically (
+                    {plan.sourceKind === 'verified_indoor_graph' ? 'Verified' : 'Estimated'})
                   </Text>
-                  <Pressable
-                    accessibilityRole="button"
-                    onPress={() => void requestCameraPermission()}
-                    style={styles.enableCamBtn}
-                  >
-                    <Text style={styles.enableCamText}>Enable Camera for AR</Text>
-                  </Pressable>
                 </View>
-              )}
-
-              <View style={styles.arHudOverlay} pointerEvents="box-none">
-                <View style={styles.arTopPills}>
-                  <View style={styles.hudChip}>
-                    <Ionicons name="compass" size={14} color="#60A5FA" />
-                    <Text style={styles.hudChipText}>
-                      {toPlatformText} · {headingDeg !== null ? `${headingDeg}°` : 'AR Compass'}
-                    </Text>
-                  </View>
-
-                  <Pressable
-                    accessibilityRole="button"
-                    onPress={() => setViewMode('2d')}
-                    style={styles.arExitCornerBtn}
-                  >
-                    <Ionicons name="map-outline" size={14} color="#FFFFFF" />
-                    <Text style={styles.arCornerBtnText}>2D Map</Text>
-                  </Pressable>
-                </View>
-
-                <View style={[styles.arDirectionChevronCard, { borderColor: activeColor }]}>
-                  <View style={[styles.arArrowCircle, { backgroundColor: activeColor }]}>
-                    <Ionicons
-                      name={getTurnIcon(currentStep?.turnType ?? 'straight')}
-                      size={28}
-                      color="#FFFFFF"
-                    />
-                  </View>
-                  <View style={styles.arDirBody}>
-                    <Text style={styles.arDirHeadline}>
-                      {currentStep?.distanceMeters ?? 20}m · {currentLocalized.headline}
-                    </Text>
-                    <Text style={styles.arDirSub}>{currentLocalized.voice}</Text>
-                  </View>
-                </View>
-
-                <Text style={styles.arSafetyNote}>
-                  Live AR HUD · Voice guides every turn automatically (
-                  {plan.sourceKind === 'verified_indoor_graph' ? 'Verified' : 'Estimated'})
-                </Text>
               </View>
             </View>
           )}
 
-          {/* TURN-BY-TURN SHORTEST PATH STEPS & CONTINUOUS VOICE LOOP CONTROLS */}
+          {/* OVERLAPPING CLEAN FLOATING BOTTOM SHEET */}
           <View
             style={[
-              styles.stepsCard,
-              {
-                backgroundColor: colors.surface,
-                borderColor: colors.border,
-                borderWidth: 1,
-              },
+              styles.bottomSheetSurface,
+              { backgroundColor: colors.surface, borderColor: colors.border },
             ]}
           >
-            <View style={styles.stepsHeader}>
-              <View>
-                <Text style={[styles.stepsTitle, { color: colors.textPrimary }]}>
-                  Turn-by-Turn Voice Commands
-                </Text>
-                <Text style={[styles.stepsSubtitle, { color: colors.textSecondary }]}>
-                  {voiceEnabled && autoVoiceWalk
-                    ? 'Auto-guiding each turn in voice'
-                    : voiceEnabled
-                      ? 'Tap any step to hear turn'
-                      : 'Voice muted'}
+            <View style={styles.sheetGrabber} />
+
+            {/* LINE TRANSFER TAGS & DISTANCE / DURATION */}
+            <View style={styles.transferStrip}>
+              <View style={[styles.lineTag, { backgroundColor: fromStyle.stripe }]}>
+                <Text style={styles.lineTagText}>{fromStyle.label}</Text>
+              </View>
+              {isInterchange ? (
+                <>
+                  <Ionicons name="arrow-forward" size={15} color={colors.textPrimary} />
+                  <View style={[styles.lineTag, { backgroundColor: toStyle.stripe }]}>
+                    <Text style={styles.lineTagText}>{toStyle.label}</Text>
+                  </View>
+                </>
+              ) : null}
+              <View style={styles.stripSpacer} />
+              <View style={[styles.metaPill, { backgroundColor: colors.chipSurface }]}>
+                <Text style={[styles.metaPillText, { color: colors.textPrimary }]}>
+                  ~{plan.totalDistanceMeters} m · {plan.estimatedMinutes} min
                 </Text>
               </View>
+            </View>
 
-              <View style={styles.voiceActionGroup}>
+            {/* SIDE-BY-SIDE FROM / BOARD PLATFORM CARDS */}
+            <View style={styles.platformRow}>
+              <View
+                style={[
+                  styles.pfCard,
+                  { backgroundColor: colors.chipSurface, borderColor: colors.border },
+                ]}
+              >
+                <Ionicons name="train-outline" size={17} color={colors.textPrimary} />
+                <View style={styles.pfCardTextCol}>
+                  <Text style={[styles.pfCardLabel, { color: colors.textSecondary }]}>From</Text>
+                  <Text style={[styles.pfCardValue, { color: colors.textPrimary }]}>
+                    {fromPlatformText}
+                  </Text>
+                </View>
+              </View>
+
+              <Ionicons name="walk" size={16} color={colors.textPrimary} />
+
+              <View
+                style={[
+                  styles.pfCard,
+                  { backgroundColor: colors.chipSurface, borderColor: colors.border },
+                ]}
+              >
+                <Ionicons name="train-outline" size={17} color={colors.textPrimary} />
+                <View style={styles.pfCardTextCol}>
+                  <Text style={[styles.pfCardLabel, { color: colors.textSecondary }]}>
+                    Board Platform
+                  </Text>
+                  <Text style={[styles.pfCardValue, { color: colors.textPrimary }]}>
+                    {toPlatformText}
+                    {nextBoardInMin !== null ? ` · ~${nextBoardInMin}m` : ''}
+                  </Text>
+                </View>
+              </View>
+            </View>
+
+            {/* LIVE GPS STATUS PILL */}
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => void refreshManualGpsLock()}
+              style={[
+                styles.gpsBarPill,
+                { backgroundColor: colors.chipSurface, borderColor: colors.border },
+              ]}
+            >
+              <View style={styles.gpsPulseDot} />
+              <Text numberOfLines={1} style={[styles.gpsStatusText, { color: colors.textPrimary }]}>
+                {lastKnownCoords
+                  ? `GPS ${lastKnownCoords.lat.toFixed(4)}, ${lastKnownCoords.lng.toFixed(4)}${
+                      liveStationDistanceMeters !== null
+                        ? ` · ${formatDistanceCompact(liveStationDistanceMeters)} from station`
+                        : ''
+                    }${gpsAccuracyMeters !== null ? ` (±${gpsAccuracyMeters}m)` : ''}`
+                  : 'Tap to lock GPS inside station concourse'}
+              </Text>
+              <Ionicons name="chevron-forward" size={15} color={colors.textSecondary} />
+            </Pressable>
+
+            {/* NUMBERED ROUTE STEPS TIMELINE */}
+            <View style={styles.stepsSection}>
+              <View style={styles.stepsHeaderRow}>
+                <Text style={[styles.stepsSectionTitle, { color: colors.textPrimary }]}>
+                  Route Steps{' '}
+                  <Text style={[styles.stepsSectionSub, { color: colors.textSecondary }]}>
+                    (Inside Station)
+                  </Text>
+                </Text>
+
                 <Pressable
                   accessibilityRole="button"
                   onPress={() => setAutoVoiceWalk((v) => !v)}
                   style={[
-                    styles.autoPillBtn,
-                    { backgroundColor: autoVoiceWalk ? '#16A34A' : '#64748B' },
-                  ]}
-                >
-                  <Ionicons name={autoVoiceWalk ? 'play' : 'pause'} size={13} color="#FFFFFF" />
-                  <Text style={styles.speakBtnText}>{autoVoiceWalk ? 'Auto' : 'Manual'}</Text>
-                </Pressable>
-
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={() => speakCurrentStep(currentStep)}
-                  style={[styles.speakBtn, { backgroundColor: '#0F172A' }]}
-                >
-                  <Ionicons name="volume-high" size={14} color="#FFFFFF" />
-                  <Text style={styles.speakBtnText}>{locale === 'hi' ? 'सुनें' : 'Speak'}</Text>
-                </Pressable>
-              </View>
-            </View>
-
-            {plan.steps.map((step, idx) => {
-              const active = idx === activeStepIdx;
-              const locText = getStepTextByLocale(step, locale);
-              return (
-                <Pressable
-                  key={step.id}
-                  accessibilityRole="button"
-                  onPress={() => {
-                    setActiveStepIdx(idx);
-                    speakCurrentStep(step);
-                  }}
-                  style={[
-                    styles.stepRow,
+                    styles.autoMiniPill,
                     {
-                      borderColor: active ? activeColor : colors.border,
-                      backgroundColor: active ? `${activeColor}14` : colors.chipSurface,
+                      backgroundColor: autoVoiceWalk ? '#ECFDF5' : colors.chipSurface,
+                      borderColor: autoVoiceWalk ? '#86EFAC' : colors.border,
                     },
                   ]}
                 >
-                  <View
+                  <Ionicons
+                    name={autoVoiceWalk ? 'play-circle' : 'pause-circle'}
+                    size={13}
+                    color={autoVoiceWalk ? '#16A34A' : colors.textSecondary}
+                  />
+                  <Text
                     style={[
-                      styles.stepBadge,
-                      { backgroundColor: active ? activeColor : '#64748B' },
+                      styles.autoMiniText,
+                      { color: autoVoiceWalk ? '#15803D' : colors.textSecondary },
                     ]}
                   >
-                    <Text style={styles.stepNum}>{idx + 1}</Text>
-                  </View>
-                  <View style={styles.stepTextCol}>
-                    <Text style={[styles.stepHead, { color: colors.textPrimary }]}>
-                      {step.distanceMeters}m · {locText.headline}
-                    </Text>
-                    <Text style={[styles.stepSub, { color: colors.textSecondary }]}>
-                      {locText.voice}
-                    </Text>
-                  </View>
-                  <Ionicons
-                    name={getTurnIcon(step.turnType)}
-                    size={20}
-                    color={active ? colors.textPrimary : colors.textSecondary}
-                  />
+                    {autoVoiceWalk ? 'Auto' : 'Manual'}
+                  </Text>
                 </Pressable>
-              );
-            })}
-          </View>
+              </View>
 
-          <StationGatesCard stationName={target.stationName} gates={target.gates} />
+              {plan.steps.map((step, idx) => {
+                const active = idx === activeStepIdx;
+                const isLast = idx === plan.steps.length - 1;
+                const locText = getStepTextByLocale(step, locale);
+                const etaSec = Math.max(15, Math.round(step.distanceMeters * 1.4));
+                const etaDisplay =
+                  etaSec >= 60 ? `~${Math.round(etaSec / 60)} min` : `~${etaSec} s`;
+                return (
+                  <Pressable
+                    key={step.id}
+                    accessibilityRole="button"
+                    onPress={() => {
+                      setActiveStepIdx(idx);
+                      speakCurrentStep(step);
+                    }}
+                    style={[
+                      styles.timelineStepRow,
+                      active
+                        ? {
+                            backgroundColor: isDark ? 'rgba(37,99,235,0.14)' : '#EFF6FF',
+                            borderColor: '#93C5FD',
+                          }
+                        : { borderColor: 'transparent' },
+                    ]}
+                  >
+                    <View style={styles.timelineRail}>
+                      <View
+                        style={[
+                          styles.timelineNumCircle,
+                          {
+                            backgroundColor: active ? '#2563EB' : '#3B82F6',
+                          },
+                        ]}
+                      >
+                        <Text style={styles.timelineNumText}>{idx + 1}</Text>
+                      </View>
+                      {!isLast ? <View style={styles.timelineLine} /> : null}
+                    </View>
+
+                    <View
+                      style={[
+                        styles.stepIconBox,
+                        { backgroundColor: isDark ? '#27272A' : '#F1F5F9' },
+                      ]}
+                    >
+                      <Ionicons
+                        name={getTurnIcon(step.turnType)}
+                        size={17}
+                        color={colors.textPrimary}
+                      />
+                    </View>
+
+                    <View style={styles.stepTextCol}>
+                      <Text style={[styles.stepHead, { color: colors.textPrimary }]}>
+                        {locText.headline}
+                      </Text>
+                      <Text
+                        numberOfLines={2}
+                        style={[styles.stepSub, { color: colors.textSecondary }]}
+                      >
+                        {locText.voice}
+                      </Text>
+                    </View>
+
+                    <View style={styles.stepRightMeta}>
+                      <Text style={[styles.stepDistText, { color: colors.textPrimary }]}>
+                        {step.distanceMeters} m
+                      </Text>
+                      <Text style={[styles.stepEtaText, { color: colors.textSecondary }]}>
+                        {etaDisplay}
+                      </Text>
+                    </View>
+                  </Pressable>
+                );
+              })}
+            </View>
+
+            <StationGatesCard stationName={target.stationName} gates={target.gates} />
+          </View>
         </ScrollView>
+
+        {/* FIXED BOTTOM 3-BUTTON DOCK: AR MODE, VOICE GUIDE, START NAVIGATION */}
+        <View
+          style={[
+            styles.bottomActionDock,
+            { backgroundColor: colors.surface, borderTopColor: colors.border },
+          ]}
+        >
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="AR Mode"
+            onPress={() => setViewMode((m) => (m === 'ar' ? '2d' : 'ar'))}
+            style={[
+              styles.dockSecondaryBtn,
+              {
+                backgroundColor: viewMode === 'ar' ? '#EFF6FF' : colors.chipSurface,
+                borderColor: viewMode === 'ar' ? '#2563EB' : colors.border,
+              },
+            ]}
+          >
+            <Ionicons
+              name={viewMode === 'ar' ? 'map-outline' : 'scan-outline'}
+              size={15}
+              color={viewMode === 'ar' ? '#2563EB' : colors.textPrimary}
+            />
+            <Text
+              numberOfLines={1}
+              style={[
+                styles.dockSecondaryText,
+                { color: viewMode === 'ar' ? '#2563EB' : colors.textPrimary },
+              ]}
+            >
+              {viewMode === 'ar' ? '2D Map' : 'AR Mode'}
+            </Text>
+          </Pressable>
+
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Voice Guide"
+            onPress={() => {
+              if (!voiceEnabled) {
+                onToggleVoice();
+              }
+              const targetStep = currentStep ?? plan.steps[0];
+              if (targetStep) {
+                speakGuidance(getStepTextByLocale(targetStep, locale).voice, locale, true);
+              }
+            }}
+            style={[
+              styles.dockSecondaryBtn,
+              { backgroundColor: colors.chipSurface, borderColor: colors.border },
+            ]}
+          >
+            <Ionicons name="volume-high-outline" size={16} color={colors.textPrimary} />
+            <Text
+              numberOfLines={1}
+              style={[styles.dockSecondaryText, { color: colors.textPrimary }]}
+            >
+              Voice Guide
+            </Text>
+          </Pressable>
+
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Start Navigation"
+            onPress={() => {
+              setAutoVoiceWalk(true);
+              if (!voiceEnabled) onToggleVoice();
+              setActiveStepIdx(0);
+              speakGuidance(
+                plan.steps[0] ? getStepTextByLocale(plan.steps[0], locale).voice : '',
+                locale,
+                true,
+              );
+            }}
+            style={styles.dockPrimaryBtn}
+          >
+            <Ionicons name="navigate" size={15} color="#FFFFFF" />
+            <Text numberOfLines={1} style={styles.dockPrimaryText}>
+              Start Navigation
+            </Text>
+          </Pressable>
+        </View>
       </SafeAreaView>
     </Modal>
   );
@@ -908,14 +1301,15 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
+    paddingTop: spacing.xs,
+    paddingBottom: spacing.sm,
     gap: spacing.sm,
   },
   iconBtn: {
     width: layout.minTouchTarget,
     height: layout.minTouchTarget,
     borderRadius: radii.pill,
-    backgroundColor: 'rgba(255,255,255,0.12)',
+    borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -923,29 +1317,29 @@ const styles = StyleSheet.create({
     flex: 1,
     alignItems: 'center',
   },
-  topKicker: {
-    color: '#93C5FD',
-    fontSize: 10.5,
-    fontWeight: '700',
-    letterSpacing: 0.7,
-  },
   topTitle: {
-    color: '#FFFFFF',
     fontSize: 18,
     fontWeight: '800',
+  },
+  topKicker: {
+    fontSize: 12,
+    fontWeight: '600',
+    marginTop: 1,
   },
   voiceBtn: {
     width: layout.minTouchTarget,
     height: layout.minTouchTarget,
     borderRadius: radii.pill,
+    borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
   },
   modeSwitchRow: {
     flexDirection: 'row',
     marginHorizontal: spacing.md,
-    backgroundColor: 'rgba(255,255,255,0.08)',
+    marginBottom: spacing.sm,
     borderRadius: radii.pill,
+    borderWidth: 1,
     padding: 4,
     gap: 4,
   },
@@ -958,193 +1352,169 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     gap: 6,
   },
-  modeTabActive: {
-    backgroundColor: '#2563EB',
-  },
   modeTabText: {
-    color: '#FFFFFF',
     fontSize: 13,
     fontWeight: '700',
   },
   scrollBody: {
-    padding: spacing.md,
-    gap: spacing.md,
+    paddingBottom: spacing.md,
   },
-  transferStrip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    flexWrap: 'wrap',
-    gap: 8,
+  heroMapContainer: {
+    height: 256,
+    width: '100%',
+    overflow: 'hidden',
+    position: 'relative',
   },
-  lineTag: {
-    borderRadius: radii.pill,
+  heroMapCanvas: {
+    flex: 1,
+    position: 'relative',
+  },
+  startCalloutWrap: {
+    position: 'absolute',
+    top: 16,
+    left: 24,
+    alignItems: 'flex-start',
+    gap: 4,
+  },
+  startBadgeDark: {
+    backgroundColor: '#0F172A',
     paddingHorizontal: 10,
     paddingVertical: 4,
+    borderRadius: 10,
   },
-  lineTagText: {
+  startBadgeText: {
     color: '#FFFFFF',
-    fontSize: 12,
+    fontSize: 11,
     fontWeight: '800',
   },
-  metaPill: {
-    borderRadius: radii.pill,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    backgroundColor: 'rgba(255,255,255,0.1)',
+  startPfPill: {
+    backgroundColor: 'rgba(255,255,255,0.96)',
+    paddingHorizontal: 9,
+    paddingVertical: 3,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
   },
-  metaPillText: {
-    color: '#E2E8F0',
-    fontSize: 12,
+  startPfText: {
+    color: '#0F172A',
+    fontSize: 11,
+    fontWeight: '800',
+  },
+  toCalloutCard: {
+    position: 'absolute',
+    right: 16,
+    bottom: 28,
+    backgroundColor: 'rgba(15,23,42,0.92)',
+    borderRadius: 12,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    gap: 2,
+    minWidth: 102,
+  },
+  toCalloutKicker: {
+    color: '#CBD5E1',
+    fontSize: 10,
     fontWeight: '700',
   },
-  platformGpsBanner: {
-    backgroundColor: 'rgba(15, 23, 42, 0.9)',
-    borderWidth: 1,
-    borderColor: 'rgba(96, 165, 250, 0.3)',
-    borderRadius: radii.md,
-    padding: spacing.sm + 2,
-    gap: 8,
-  },
-  platformRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
-  },
-  pfBadge: {
-    flex: 1,
-    borderWidth: 1.2,
-    borderRadius: radii.md,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    backgroundColor: 'rgba(255,255,255,0.05)',
-  },
-  pfBadgeLabel: {
-    color: '#93C5FD',
-    fontSize: 9.5,
-    fontWeight: '800',
-    letterSpacing: 0.4,
-  },
-  pfBadgeValue: {
+  toCalloutPf: {
     color: '#FFFFFF',
     fontSize: 12.5,
     fontWeight: '800',
-    marginTop: 1,
   },
-  gpsStatusStrip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 7,
+  toLinePill: {
+    alignSelf: 'flex-start',
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: radii.pill,
+    marginTop: 2,
   },
-  gpsPulseDot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-    backgroundColor: '#22C55E',
-  },
-  gpsStatusText: {
-    color: '#CBD5E1',
-    fontSize: 11.5,
-    fontWeight: '600',
-    flex: 1,
-  },
-  mapSectionCard: {
-    backgroundColor: 'rgba(15, 23, 42, 0.94)',
-    borderRadius: radii.lg,
-    borderWidth: 1,
-    borderColor: 'rgba(147, 197, 253, 0.25)',
-    padding: spacing.md,
-    gap: spacing.sm,
-  },
-  mapHeaderRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
-  },
-  mapHeaderLeft: {
-    flex: 1,
-    minWidth: 0,
-  },
-  mapKicker: {
-    color: '#93C5FD',
+  toLineText: {
+    color: '#FFFFFF',
     fontSize: 10,
     fontWeight: '800',
-    letterSpacing: 0.7,
   },
-  mapHeading: {
-    color: '#FFFFFF',
-    fontSize: 14.5,
-    fontWeight: '800',
-  },
-  arCornerBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    backgroundColor: '#2563EB',
+  mapToolsStack: {
+    position: 'absolute',
+    top: 14,
+    right: 12,
+    backgroundColor: 'rgba(255,255,255,0.96)',
+    borderRadius: 16,
     borderWidth: 1,
-    borderColor: '#60A5FA',
-    borderRadius: radii.pill,
-    paddingHorizontal: 12,
-    paddingVertical: 7,
+    borderColor: '#E2E8F0',
+    overflow: 'hidden',
+    zIndex: 20,
   },
-  arExitCornerBtn: {
-    flexDirection: 'row',
+  mapToolBtn: {
+    width: 36,
+    height: 36,
     alignItems: 'center',
-    gap: 5,
-    backgroundColor: 'rgba(15,23,42,0.88)',
-    borderWidth: 1,
-    borderColor: '#60A5FA',
-    borderRadius: radii.pill,
-    paddingHorizontal: 11,
-    paddingVertical: 6,
+    justifyContent: 'center',
   },
-  arCornerBtnText: {
-    color: '#FFFFFF',
+  mapToolDivider: {
+    height: 1,
+    backgroundColor: '#E2E8F0',
+  },
+  mapTool3DText: {
     fontSize: 12,
     fontWeight: '800',
   },
-  svgMapFrame: {
-    width: '100%',
-    borderRadius: radii.md,
-    overflow: 'hidden',
-  },
-  mapLegendRow: {
-    gap: 6,
-  },
-  nowAtPill: {
-    alignSelf: 'flex-start',
+  mapBottomLeftDock: {
+    position: 'absolute',
+    left: 14,
+    bottom: 28,
     flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
+    alignItems: 'flex-end',
+    gap: 12,
+    zIndex: 20,
+  },
+  mapLocateCircle: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: 'rgba(255,255,255,0.96)',
     borderWidth: 1,
-    borderRadius: radii.pill,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    backgroundColor: 'rgba(255,255,255,0.06)',
+    borderColor: '#CBD5E1',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  nowAtDot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
+  scaleBarWrap: {
+    gap: 2,
+    paddingBottom: 2,
   },
-  nowAtText: {
-    color: '#FFFFFF',
-    fontSize: 11.5,
-    fontWeight: '700',
+  scaleLabelsRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    width: 124,
   },
-  mapHint: {
-    color: '#CBD5E1',
-    fontSize: 11.5,
-    lineHeight: 16,
+  scaleText: {
+    color: '#0F172A',
+    fontSize: 9.5,
+    fontWeight: '800',
+  },
+  scaleLine: {
+    width: 124,
+    height: 5,
+    borderBottomWidth: 1.8,
+    borderColor: '#0F172A',
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+  },
+  scaleTick: {
+    width: 1.5,
+    height: 5,
+    backgroundColor: '#0F172A',
+  },
+  arViewportWrap: {
+    paddingHorizontal: spacing.md,
+    paddingBottom: spacing.md,
   },
   arViewport: {
-    height: 300,
+    height: 280,
     borderRadius: radii.lg,
     overflow: 'hidden',
     backgroundColor: '#0F172A',
     borderWidth: 1,
-    borderColor: 'rgba(147,197,253,0.3)',
+    borderColor: '#CBD5E1',
   },
   arPermissionFallback: {
     flex: 1,
@@ -1185,7 +1555,7 @@ const styles = StyleSheet.create({
     left: 0,
     justifyContent: 'space-between',
     padding: spacing.sm + 2,
-    backgroundColor: 'rgba(7,14,39,0.28)',
+    backgroundColor: 'rgba(15,23,42,0.28)',
   },
   arTopPills: {
     flexDirection: 'row',
@@ -1206,6 +1576,20 @@ const styles = StyleSheet.create({
     color: '#F8FAFC',
     fontSize: 11.5,
     fontWeight: '700',
+  },
+  arExitCornerBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: 'rgba(15,23,42,0.88)',
+    borderRadius: radii.pill,
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+  },
+  arCornerBtnText: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: '800',
   },
   arDirectionChevronCard: {
     flexDirection: 'row',
@@ -1246,87 +1630,236 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
     paddingHorizontal: 8,
   },
-  stepsCard: {
-    backgroundColor: 'rgba(255,255,255,0.06)',
-    borderRadius: radii.lg,
-    padding: spacing.md,
-    gap: spacing.sm,
+  bottomSheetSurface: {
+    marginTop: -18,
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    borderTopWidth: 1,
+    paddingHorizontal: spacing.md,
+    paddingTop: 10,
+    paddingBottom: spacing.lg,
+    gap: 12,
   },
-  stepsHeader: {
+  sheetGrabber: {
+    alignSelf: 'center',
+    width: 36,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: '#CBD5E1',
+    marginBottom: 2,
+  },
+  transferStrip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 7,
+  },
+  lineTag: {
+    borderRadius: radii.pill,
+    paddingHorizontal: 11,
+    paddingVertical: 4,
+  },
+  lineTagText: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  stripSpacer: {
+    flex: 1,
+  },
+  metaPill: {
+    borderRadius: radii.pill,
+    paddingHorizontal: 11,
+    paddingVertical: 5,
+  },
+  metaPillText: {
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  platformRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  pfCard: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    borderWidth: 1,
+    borderRadius: 14,
+    paddingHorizontal: 11,
+    paddingVertical: 9,
+  },
+  pfCardTextCol: {
+    flex: 1,
+    minWidth: 0,
+  },
+  pfCardLabel: {
+    fontSize: 10.5,
+    fontWeight: '600',
+  },
+  pfCardValue: {
+    fontSize: 13.5,
+    fontWeight: '800',
+    marginTop: 1,
+  },
+  gpsBarPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    borderWidth: 1,
+    borderRadius: 12,
+    paddingHorizontal: 11,
+    paddingVertical: 8,
+  },
+  gpsPulseDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: '#22C55E',
+  },
+  gpsStatusText: {
+    fontSize: 11.5,
+    fontWeight: '600',
+    flex: 1,
+  },
+  stepsSection: {
+    gap: 4,
+    marginTop: 2,
+  },
+  stepsHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 8,
+    marginBottom: 4,
   },
-  stepsTitle: {
-    color: '#FFFFFF',
-    fontSize: 15,
+  stepsSectionTitle: {
+    fontSize: 15.5,
     fontWeight: '800',
   },
-  stepsSubtitle: {
-    color: '#93C5FD',
-    fontSize: 11.5,
+  stepsSectionSub: {
+    fontSize: 13.5,
     fontWeight: '600',
   },
-  voiceActionGroup: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
-  autoPillBtn: {
+  autoMiniPill: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
     borderRadius: radii.pill,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
+    borderWidth: 1,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
   },
-  speakBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    backgroundColor: '#2563EB',
-    borderRadius: radii.pill,
-    paddingHorizontal: 11,
-    paddingVertical: 6,
-  },
-  speakBtnText: {
-    color: '#FFFFFF',
-    fontSize: 12,
+  autoMiniText: {
+    fontSize: 11.5,
     fontWeight: '700',
   },
-  stepRow: {
+  timelineStepRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: spacing.sm,
-    borderWidth: 1.2,
-    borderRadius: radii.md,
-    padding: spacing.sm + 2,
+    gap: 10,
+    paddingVertical: 8,
+    paddingHorizontal: 6,
+    borderRadius: 14,
+    borderWidth: 1,
   },
-  stepBadge: {
-    width: 26,
-    height: 26,
-    borderRadius: 13,
+  timelineRail: {
+    width: 24,
+    alignItems: 'center',
+    alignSelf: 'stretch',
+    justifyContent: 'center',
+    position: 'relative',
+  },
+  timelineNumCircle: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+    zIndex: 2,
+  },
+  timelineNumText: {
+    color: '#FFFFFF',
+    fontSize: 11.5,
+    fontWeight: '800',
+  },
+  timelineLine: {
+    position: 'absolute',
+    top: '50%',
+    bottom: -14,
+    width: 2,
+    backgroundColor: '#DBEAFE',
+    zIndex: 1,
+  },
+  stepIconBox: {
+    width: 36,
+    height: 36,
+    borderRadius: 10,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  stepNum: {
-    color: '#FFFFFF',
-    fontSize: 12.5,
-    fontWeight: '800',
-  },
   stepTextCol: {
     flex: 1,
+    minWidth: 0,
     gap: 2,
   },
   stepHead: {
-    color: '#FFFFFF',
     fontSize: 13.5,
-    fontWeight: '700',
+    fontWeight: '800',
   },
   stepSub: {
-    color: '#CBD5E1',
-    fontSize: 12,
-    lineHeight: 17,
+    fontSize: 11.5,
+    lineHeight: 15.5,
+  },
+  stepRightMeta: {
+    alignItems: 'flex-end',
+    gap: 2,
+  },
+  stepDistText: {
+    fontSize: 12.5,
+    fontWeight: '800',
+  },
+  stepEtaText: {
+    fontSize: 11,
+    fontWeight: '600',
+  },
+  bottomActionDock: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: spacing.md,
+    paddingVertical: 10,
+    borderTopWidth: 1,
+  },
+  dockSecondaryBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+    borderWidth: 1,
+    borderRadius: 14,
+    paddingHorizontal: 12,
+    minHeight: 42,
+  },
+  dockSecondaryText: {
+    fontSize: 12.5,
+    fontWeight: '700',
+  },
+  dockPrimaryBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: '#1D4ED8',
+    borderRadius: 14,
+    paddingHorizontal: 14,
+    minHeight: 42,
+  },
+  dockPrimaryText: {
+    color: '#FFFFFF',
+    fontSize: 13,
+    fontWeight: '800',
   },
 });

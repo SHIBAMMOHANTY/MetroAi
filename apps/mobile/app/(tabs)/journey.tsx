@@ -77,24 +77,25 @@ export default function ActiveJourneyScreen() {
   const [locationPermDenied, setLocationPermDenied] = useState(false);
   const [scanningGps, setScanningGps] = useState(false);
   const [lastVoiceLine, setLastVoiceLine] = useState<string | null>(null);
-  const [mapCollapsed, setMapCollapsed] = useState(false);
+  const [mapCollapsed, setMapCollapsed] = useState(true);
   const [mapExpanded, setMapExpanded] = useState(false);
   const scrollRef = useRef<ComponentRef<typeof ScrollView> | null>(null);
 
   const handleTrackingScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
     const y = event.nativeEvent.contentOffset.y;
-    if (y > 56 && !mapCollapsed) {
+    if (y > 60 && !mapCollapsed) {
       setMapCollapsed(true);
-    } else if (y <= 14 && mapCollapsed) {
-      setMapCollapsed(false);
     }
   };
 
   const revealLiveMapFromTopBar = () => {
-    setMapCollapsed(false);
-    setMapExpanded((prev) => (mapCollapsed ? false : !prev));
-    scrollRef.current?.scrollTo({ y: 0, animated: true });
-    void refreshGpsOnce(true);
+    if (mapCollapsed) {
+      setMapCollapsed(false);
+      scrollRef.current?.scrollTo({ y: 0, animated: true });
+      void refreshGpsOnce(true);
+    } else {
+      setMapExpanded((prev) => !prev);
+    }
   };
 
   const refreshGpsOnce = async (requestPerm: boolean) => {

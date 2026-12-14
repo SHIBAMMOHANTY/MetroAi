@@ -16,6 +16,7 @@ import {
   matchLiveJourneyProgress,
   projectGeoPointsToViewport,
   resolveLegPlatformDisplay,
+  shiftGeoCenterByPixels,
   sortJourneyOptions,
 } from '../src/features/journey/route-helpers';
 import {
@@ -1291,7 +1292,7 @@ describe('mobile services and state', () => {
     expect(pf.shortLabel).toBe('PF 3 (Est.)');
   });
 
-  it('computes CARTO street tiles and aligned pixel coordinates for Ola/Uber map layout', () => {
+  it('computes key-free ArcGIS street tiles, centered GPS tracking, and drag pan math', () => {
     const layout = computeSlippyMapLayout({
       points: [
         { lat: 28.6045, lng: 77.081 },
@@ -1303,8 +1304,11 @@ describe('mobile services and state', () => {
     });
     expect(layout.zoom).toBeGreaterThanOrEqual(10);
     expect(layout.zoom).toBeLessThanOrEqual(15);
+    expect(layout.center).not.toBeNull();
     expect(layout.tiles.length).toBeGreaterThan(0);
-    expect(layout.tiles[0]?.url).toContain('basemaps.cartocdn.com/rastertiles/voyager/');
+    expect(layout.tiles[0]?.url).toContain(
+      'server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/',
+    );
     expect(layout.points[0]).not.toBeNull();
     expect(layout.points[1]).not.toBeNull();
 
@@ -1321,5 +1325,9 @@ describe('mobile services and state', () => {
     expect(userCentered.zoom).toBe(14);
     expect(userCentered.points[0]?.x).toBe(174);
     expect(userCentered.points[0]?.y).toBe(110);
+
+    const panned = shiftGeoCenterByPixels({ lat: 28.6045, lng: 77.081 }, 60, -40, 14);
+    expect(panned.lng).toBeLessThan(77.081);
+    expect(panned.lat).toBeLessThan(28.6045);
   });
 });
