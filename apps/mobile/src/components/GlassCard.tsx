@@ -92,7 +92,7 @@ export function GlassCard({
     const tintGradient: readonly [string, string] = useNativeBackdropBlur
       ? isDark
         ? ['rgba(24, 36, 56, 0.50)', 'rgba(14, 22, 36, 0.34)']
-        : ['rgba(255, 255, 255, 0.34)', 'rgba(238, 246, 255, 0.16)']
+        : ['rgba(255, 255, 255, 0.48)', 'rgba(240, 247, 255, 0.26)']
       : isDark
         ? ['rgba(22, 34, 54, 0.80)', 'rgba(13, 21, 34, 0.68)']
         : ['rgba(255, 255, 255, 0.72)', 'rgba(236, 245, 255, 0.56)'];
@@ -124,8 +124,8 @@ export function GlassCard({
     const androidContainerStyle = [
       styles.androidGlassBase,
       {
-        borderColor: isDark ? 'rgba(147, 197, 253, 0.24)' : 'rgba(255, 255, 255, 0.86)',
-        borderTopColor: isDark ? 'rgba(191, 219, 254, 0.32)' : '#FFFFFF',
+        borderColor: isDark ? 'rgba(147, 197, 253, 0.24)' : 'rgba(255, 255, 255, 0.74)',
+        borderTopColor: isDark ? 'rgba(191, 219, 254, 0.32)' : 'rgba(255, 255, 255, 0.92)',
       },
       style,
     ];

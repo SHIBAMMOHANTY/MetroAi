@@ -4,7 +4,7 @@ import { BlurTargetView } from 'expo-blur';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useRouter } from 'expo-router';
 import React, { useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
-import { Alert, FlatList, Image, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Alert, FlatList, Image, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import homeMetroHero from '../../assets/images/home-metro-hero.jpg';
 import promoTrophyBanner from '../../assets/images/promo-trophy-banner.jpg';
@@ -235,7 +235,7 @@ export default function HomeScreen() {
             colors={
               isDark
                 ? ['rgba(11,17,26,0.52)', 'rgba(11,17,26,0.18)', colors.background]
-                : ['rgba(232,241,255,0.45)', 'rgba(244,247,252,0.08)', colors.background]
+                : ['rgba(236,243,255,0.62)', 'rgba(244,247,252,0.28)', colors.background]
             }
             locations={[0, 0.55, 1]}
             pointerEvents="none"
@@ -636,7 +636,11 @@ export default function HomeScreen() {
                     style={StyleSheet.absoluteFill}
                   />
                   <LinearGradient
-                    colors={['rgba(12, 46, 126, 0.92)', 'rgba(18, 66, 178, 0.65)', 'transparent']}
+                    colors={[
+                      'rgba(18, 72, 204, 0.92)',
+                      'rgba(29, 88, 224, 0.80)',
+                      'rgba(37, 99, 235, 0.52)',
+                    ]}
                     start={{ x: 0, y: 0.5 }}
                     end={{ x: 1, y: 0.5 }}
                     style={StyleSheet.absoluteFill}
@@ -809,7 +813,7 @@ const styles = StyleSheet.create({
   },
   brandName: {
     fontSize: 18,
-    fontWeight: '800',
+    fontWeight: Platform.OS === 'android' ? '700' : '800',
     letterSpacing: -0.3,
   },
   topRightActions: {
@@ -900,7 +904,7 @@ const styles = StyleSheet.create({
     flexShrink: 1,
   },
   greetingTitle: {
-    fontWeight: '800',
+    fontWeight: Platform.OS === 'android' ? '700' : '800',
     letterSpacing: -0.5,
   },
   passportPillRow: {
@@ -938,7 +942,7 @@ const styles = StyleSheet.create({
   },
   gamifiedValue: {
     fontSize: 12.5,
-    fontWeight: '800',
+    fontWeight: Platform.OS === 'android' ? '700' : '800',
   },
   searchInner: {
     minHeight: 46,
@@ -968,7 +972,7 @@ const styles = StyleSheet.create({
   },
   sectionTitle: {
     fontSize: 16,
-    fontWeight: '800',
+    fontWeight: Platform.OS === 'android' ? '700' : '800',
   },
   quickGrid: {
     flexDirection: 'row',
@@ -1005,9 +1009,9 @@ const styles = StyleSheet.create({
     position: 'relative',
     shadowColor: '#0A2558',
     shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.16,
+    shadowOpacity: 0.14,
     shadowRadius: 12,
-    elevation: 4,
+    elevation: 2,
   },
   promoContent: {
     gap: 5,
