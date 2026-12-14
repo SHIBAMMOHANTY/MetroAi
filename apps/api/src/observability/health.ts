@@ -9,6 +9,22 @@ export interface HealthDependencies {
 
 export function registerHealthRoutes(app: FastifyInstance, deps: HealthDependencies): void {
   app.get(
+    '/',
+    {
+      schema: {
+        tags: ['observability'],
+        summary: 'API service root overview',
+      },
+    },
+    async () => ({
+      status: 'ok' as const,
+      service: 'metroai-api',
+      health: '/healthz',
+      docs: '/v1/openapi.json',
+    }),
+  );
+
+  app.get(
     '/healthz',
     {
       schema: {

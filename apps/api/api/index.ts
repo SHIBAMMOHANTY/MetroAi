@@ -24,8 +24,25 @@ async function getPreparedApp(): Promise<FastifyInstance> {
   return preparedAppPromise;
 }
 
+function restoreRewrittenUrl(rawUrl: string | undefined): string {
+  const urlStr = rawUrl ?? '/';
+  if (!urlStr.startsWith('/api')) {
+    return urlStr;
+  }
+  const parsed = new URL(urlStr, 'http://localhost');
+  const rewrittenPath = parsed.searchParams.get('__path');
+  if (rewrittenPath === null) {
+    return urlStr;
+  }
+  parsed.searchParams.delete('__path');
+  const normalizedPath = rewrittenPath.startsWith('/') ? rewrittenPath : `/${rewrittenPath}`;
+  const remainingQuery = parsed.searchParams.toString();
+  return remainingQuery ? `${normalizedPath}?${remainingQuery}` : normalizedPath;
+}
+
 export default async function handler(req: IncomingMessage, res: ServerResponse): Promise<void> {
   try {
+    req.url = restoreRewrittenUrl(req.url);
     const app = await getPreparedApp();
     app.server.emit('request', req, res);
   } catch {
