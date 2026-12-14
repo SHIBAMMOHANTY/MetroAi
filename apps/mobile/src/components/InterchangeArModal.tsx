@@ -5,19 +5,9 @@ import { useQuery } from '@tanstack/react-query';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import * as Location from 'expo-location';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Image, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import Svg, {
-  Circle,
-  Defs,
-  G,
-  Line,
-  LinearGradient as SvgLinearGradient,
-  Polyline,
-  Rect,
-  Stop,
-  Text as SvgText,
-} from 'react-native-svg';
+import Svg, { Circle, G, Line, Polyline, Rect, Text as SvgText } from 'react-native-svg';
 import {
   buildIndoorShortestPathPlan,
   getStepTextByLocale,
@@ -26,6 +16,7 @@ import {
   type InterchangeGuideTarget,
 } from '../features/indoor/shortest-path-map';
 import {
+  computeSlippyMapLayout,
   formatDistanceCompact,
   getLineBadgeStyle,
   haversineDistanceMeters,
@@ -35,6 +26,7 @@ import { createDefaultApiClient } from '../services/api-client';
 import { expoPermissionAdapter } from '../services/permissions-adapter';
 import { speakGuidance, stopVoiceGuidance } from '../services/voice-guidance';
 import { useSessionStore } from '../state/session-store';
+import { useIsDarkMode, useThemeColors } from '../theme/ThemeProvider';
 import { layout, radii, spacing } from '../theme/tokens';
 import { StationGatesCard } from './StationGatesCard';
 
@@ -75,6 +67,8 @@ export function InterchangeArModal({
   readonly onToggleVoice: () => void;
   readonly onClose: () => void;
 }) {
+  const colors = useThemeColors();
+  const isDark = useIsDarkMode();
   const cityCode = useSessionStore((s) => s.selectedCityCode);
   const requireStepFree = useSessionStore((s) => s.requireStepFree);
   const lastKnownCoords = useSessionStore((s) => s.lastKnownCoords);
@@ -317,19 +311,44 @@ export function InterchangeArModal({
         )
       : null;
 
+  const mapCenter = lastKnownCoords
+    ? { lat: lastKnownCoords.lat, lng: lastKnownCoords.lng }
+    : (target.stationLocation ?? null);
+  const interchangeSlippy = computeSlippyMapLayout({
+    points: [
+      lastKnownCoords ? { lat: lastKnownCoords.lat, lng: lastKnownCoords.lng } : null,
+      target.stationLocation ?? null,
+    ],
+    width: 320,
+    height: 192,
+    dark: isDark,
+    centerOverride: mapCenter,
+    fixedZoom: 16,
+  });
+
   return (
     <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
-      <SafeAreaView style={[styles.safe, { backgroundColor: '#070E27' }]} edges={['top', 'bottom']}>
+      <SafeAreaView
+        style={[styles.safe, { backgroundColor: colors.background }]}
+        edges={['top', 'bottom']}
+      >
         <View style={styles.topBar}>
-          <Pressable accessibilityRole="button" onPress={onClose} style={styles.iconBtn}>
-            <Ionicons name="close" size={22} color="#FFFFFF" />
+          <Pressable
+            accessibilityRole="button"
+            onPress={onClose}
+            style={[
+              styles.iconBtn,
+              { backgroundColor: colors.surface, borderColor: colors.border, borderWidth: 1 },
+            ]}
+          >
+            <Ionicons name="close" size={22} color={colors.textPrimary} />
           </Pressable>
 
           <View style={styles.topTitleWrap}>
-            <Text style={styles.topKicker}>
+            <Text style={[styles.topKicker, { color: colors.textSecondary }]}>
               {isInterchange ? 'SHORTEST INTERCHANGE PATH' : 'SHORTEST EXIT & CAB PATH'}
             </Text>
-            <Text style={styles.topTitle} numberOfLines={1}>
+            <Text style={[styles.topTitle, { color: colors.textPrimary }]} numberOfLines={1}>
               {target.stationName}
             </Text>
           </View>
@@ -342,19 +361,28 @@ export function InterchangeArModal({
             }}
             style={[
               styles.voiceBtn,
-              { backgroundColor: voiceEnabled ? '#1D4ED8' : 'rgba(255,255,255,0.14)' },
+              {
+                backgroundColor: voiceEnabled ? '#0F172A' : colors.surface,
+                borderColor: colors.border,
+                borderWidth: 1,
+              },
             ]}
           >
             <Ionicons
               name={voiceEnabled ? 'volume-high' : 'volume-mute'}
               size={18}
-              color="#FFFFFF"
+              color={voiceEnabled ? '#FFFFFF' : colors.textPrimary}
             />
           </Pressable>
         </View>
 
         {/* Destination Target Switcher: Platform Transfer / Exit vs Cab Pickup */}
-        <View style={styles.modeSwitchRow}>
+        <View
+          style={[
+            styles.modeSwitchRow,
+            { backgroundColor: colors.surface, borderColor: colors.border, borderWidth: 1 },
+          ]}
+        >
           <Pressable
             accessibilityRole="button"
             onPress={() => {
@@ -363,15 +391,22 @@ export function InterchangeArModal({
             }}
             style={[
               styles.modeTab,
-              guideMode === 'transfer_or_exit' ? styles.modeTabActive : undefined,
+              guideMode === 'transfer_or_exit'
+                ? { backgroundColor: isDark ? '#334155' : '#0F172A' }
+                : undefined,
             ]}
           >
             <Ionicons
               name={isInterchange ? 'swap-horizontal' : 'exit-outline'}
               size={15}
-              color="#FFFFFF"
+              color={guideMode === 'transfer_or_exit' ? '#FFFFFF' : colors.textSecondary}
             />
-            <Text style={styles.modeTabText}>
+            <Text
+              style={[
+                styles.modeTabText,
+                { color: guideMode === 'transfer_or_exit' ? '#FFFFFF' : colors.textPrimary },
+              ]}
+            >
               {isInterchange ? 'Platform Transfer' : 'Exit Gate'}
             </Text>
           </Pressable>
@@ -381,10 +416,26 @@ export function InterchangeArModal({
               setGuideMode('cab_pickup');
               setActiveStepIdx(0);
             }}
-            style={[styles.modeTab, guideMode === 'cab_pickup' ? styles.modeTabActive : undefined]}
+            style={[
+              styles.modeTab,
+              guideMode === 'cab_pickup'
+                ? { backgroundColor: isDark ? '#334155' : '#0F172A' }
+                : undefined,
+            ]}
           >
-            <Ionicons name="car-sport-outline" size={15} color="#FFFFFF" />
-            <Text style={styles.modeTabText}>Cab & Auto Lane</Text>
+            <Ionicons
+              name="car-sport-outline"
+              size={15}
+              color={guideMode === 'cab_pickup' ? '#FFFFFF' : colors.textSecondary}
+            />
+            <Text
+              style={[
+                styles.modeTabText,
+                { color: guideMode === 'cab_pickup' ? '#FFFFFF' : colors.textPrimary },
+              ]}
+            >
+              Cab & Auto Lane
+            </Text>
           </Pressable>
         </View>
 
@@ -395,35 +446,54 @@ export function InterchangeArModal({
             </View>
             {isInterchange ? (
               <>
-                <Ionicons name="arrow-forward" size={16} color="#93C5FD" />
+                <Ionicons name="arrow-forward" size={16} color={colors.textSecondary} />
                 <View style={[styles.lineTag, { backgroundColor: toStyle.stripe }]}>
                   <Text style={styles.lineTagText}>{toStyle.label}</Text>
                 </View>
               </>
             ) : null}
-            <View style={styles.metaPill}>
-              <Text style={styles.metaPillText}>
+            <View
+              style={[
+                styles.metaPill,
+                { backgroundColor: colors.surface, borderColor: colors.border, borderWidth: 1 },
+              ]}
+            >
+              <Text style={[styles.metaPillText, { color: colors.textPrimary }]}>
                 ~{plan.totalDistanceMeters}m · {plan.estimatedMinutes} min
               </Text>
             </View>
           </View>
 
           {/* LIVE GPS POSITION + PLATFORM NUMBER TRANSFER BANNER */}
-          <View style={styles.platformGpsBanner}>
+          <View
+            style={[
+              styles.platformGpsBanner,
+              { backgroundColor: colors.surface, borderColor: colors.border },
+            ]}
+          >
             <View style={styles.platformRow}>
-              <View style={[styles.pfBadge, { borderColor: fromStyle.stripe }]}>
-                <Text style={styles.pfBadgeLabel}>FROM</Text>
-                <Text style={styles.pfBadgeValue}>{fromPlatformText}</Text>
-              </View>
-              <Ionicons name="walk" size={16} color="#93C5FD" />
               <View
                 style={[
                   styles.pfBadge,
-                  { borderColor: activeColor, backgroundColor: `${activeColor}26` },
+                  { borderColor: fromStyle.stripe, backgroundColor: colors.chipSurface },
                 ]}
               >
-                <Text style={styles.pfBadgeLabel}>BOARD PLATFORM</Text>
-                <Text style={styles.pfBadgeValue}>
+                <Text style={[styles.pfBadgeLabel, { color: colors.textSecondary }]}>FROM</Text>
+                <Text style={[styles.pfBadgeValue, { color: colors.textPrimary }]}>
+                  {fromPlatformText}
+                </Text>
+              </View>
+              <Ionicons name="walk" size={16} color={colors.textSecondary} />
+              <View
+                style={[
+                  styles.pfBadge,
+                  { borderColor: activeColor, backgroundColor: `${activeColor}18` },
+                ]}
+              >
+                <Text style={[styles.pfBadgeLabel, { color: colors.textSecondary }]}>
+                  BOARD PLATFORM
+                </Text>
+                <Text style={[styles.pfBadgeValue, { color: colors.textPrimary }]}>
                   {toPlatformText}
                   {nextBoardInMin !== null ? ` · ~${nextBoardInMin}m` : ''}
                 </Text>
@@ -432,7 +502,10 @@ export function InterchangeArModal({
 
             <View style={styles.gpsStatusStrip}>
               <View style={styles.gpsPulseDot} />
-              <Text numberOfLines={1} style={styles.gpsStatusText}>
+              <Text
+                numberOfLines={1}
+                style={[styles.gpsStatusText, { color: colors.textSecondary }]}
+              >
                 {lastKnownCoords
                   ? `GPS ${lastKnownCoords.lat.toFixed(4)}, ${lastKnownCoords.lng.toFixed(4)}${
                       liveStationDistanceMeters !== null
@@ -445,15 +518,23 @@ export function InterchangeArModal({
           </View>
 
           {viewMode === '2d' ? (
-            <View style={styles.mapSectionCard}>
+            <View
+              style={[
+                styles.mapSectionCard,
+                { backgroundColor: colors.surface, borderColor: colors.border },
+              ]}
+            >
               <View style={styles.mapHeaderRow}>
                 <View style={styles.mapHeaderLeft}>
-                  <Text style={styles.mapKicker}>
+                  <Text style={[styles.mapKicker, { color: colors.textSecondary }]}>
                     {plan.sourceKind === 'verified_indoor_graph'
                       ? 'VERIFIED INDOOR SHORTEST PATH'
-                      : 'ESTIMATED 2D SHORTEST PATH'}
+                      : 'LIVE STREET & PLATFORM PATH'}
                   </Text>
-                  <Text style={styles.mapHeading} numberOfLines={1}>
+                  <Text
+                    style={[styles.mapHeading, { color: colors.textPrimary }]}
+                    numberOfLines={1}
+                  >
                     Follow highlighted path · ~{plan.totalDistanceMeters}m
                   </Text>
                 </View>
@@ -463,57 +544,48 @@ export function InterchangeArModal({
                   accessibilityRole="button"
                   accessibilityLabel="Open AR Mode"
                   onPress={() => setViewMode('ar')}
-                  style={styles.arCornerBtn}
+                  style={[
+                    styles.arCornerBtn,
+                    { backgroundColor: '#0F172A', borderColor: '#334155' },
+                  ]}
                 >
                   <Ionicons name="camera" size={14} color="#FFFFFF" />
                   <Text style={styles.arCornerBtnText}>Open AR Mode</Text>
                 </Pressable>
               </View>
 
-              <View style={styles.svgMapFrame}>
-                <Svg width="100%" height={192} viewBox="0 0 320 190">
-                  <Defs>
-                    <SvgLinearGradient id="floorBg" x1="0" y1="0" x2="1" y2="1">
-                      <Stop offset="0" stopColor="#0F172A" />
-                      <Stop offset="1" stopColor="#1E293B" />
-                    </SvgLinearGradient>
-                  </Defs>
-
-                  <Rect
-                    x="2"
-                    y="2"
-                    width="316"
-                    height="186"
-                    rx="14"
-                    fill="url(#floorBg)"
-                    stroke="rgba(148,163,184,0.22)"
-                    strokeWidth="1"
+              <View
+                style={[
+                  styles.svgMapFrame,
+                  {
+                    height: 192,
+                    backgroundColor: isDark ? '#1E293B' : '#E8EEF5',
+                    borderColor: colors.border,
+                    borderWidth: 1,
+                    position: 'relative',
+                  },
+                ]}
+              >
+                {interchangeSlippy.tiles.map((tile) => (
+                  <Image
+                    key={tile.key}
+                    source={{ uri: tile.url }}
+                    style={{
+                      position: 'absolute',
+                      left: tile.left,
+                      top: tile.top,
+                      width: 256,
+                      height: 256,
+                    }}
+                    resizeMode="cover"
                   />
-
-                  {/* Architectural reference grid lines */}
-                  {[48, 96, 144].map((gy) => (
-                    <Line
-                      key={`gy-${gy}`}
-                      x1="12"
-                      y1={gy}
-                      x2="308"
-                      y2={gy}
-                      stroke="rgba(148,163,184,0.09)"
-                      strokeWidth="1"
-                    />
-                  ))}
-                  {[80, 160, 240].map((gx) => (
-                    <Line
-                      key={`gx-${gx}`}
-                      x1={gx}
-                      y1="12"
-                      x2={gx}
-                      y2="178"
-                      stroke="rgba(148,163,184,0.09)"
-                      strokeWidth="1"
-                    />
-                  ))}
-
+                ))}
+                <Svg
+                  width="100%"
+                  height={192}
+                  viewBox="0 0 320 190"
+                  style={StyleSheet.absoluteFill}
+                >
                   {/* Longer alternate/decoy corridors so the shortest path stands out */}
                   {plan.decoyEdges.map((edge, idx) => (
                     <Line
@@ -522,19 +594,19 @@ export function InterchangeArModal({
                       y1={edge.y1}
                       x2={edge.x2}
                       y2={edge.y2}
-                      stroke="rgba(148,163,184,0.28)"
+                      stroke="rgba(100,116,139,0.35)"
                       strokeWidth="3"
                       strokeDasharray="5,5"
                     />
                   ))}
 
-                  {/* Highlighted Shortest Path polyline */}
+                  {/* Outer white casing + Highlighted Shortest Path polyline */}
                   <Polyline
                     points={polylinePoints}
                     fill="none"
-                    stroke={activeColor}
-                    strokeOpacity={0.32}
-                    strokeWidth="11"
+                    stroke="#FFFFFF"
+                    strokeOpacity={0.9}
+                    strokeWidth="9"
                     strokeLinecap="round"
                     strokeLinejoin="round"
                   />
@@ -643,11 +715,20 @@ export function InterchangeArModal({
               </View>
 
               <View style={styles.mapLegendRow}>
-                <Text style={styles.mapHint}>{plan.confidenceNote}</Text>
+                <Text style={[styles.mapHint, { color: colors.textSecondary }]}>
+                  {plan.confidenceNote}
+                </Text>
                 {activeNode ? (
-                  <View style={[styles.nowAtPill, { borderColor: activeColor }]}>
+                  <View
+                    style={[
+                      styles.nowAtPill,
+                      { borderColor: activeColor, backgroundColor: colors.chipSurface },
+                    ]}
+                  >
                     <View style={[styles.nowAtDot, { backgroundColor: activeColor }]} />
-                    <Text style={styles.nowAtText}>{activeNode.label}</Text>
+                    <Text style={[styles.nowAtText, { color: colors.textPrimary }]}>
+                      {activeNode.label}
+                    </Text>
                   </View>
                 ) : null}
               </View>
@@ -718,11 +799,22 @@ export function InterchangeArModal({
           )}
 
           {/* TURN-BY-TURN SHORTEST PATH STEPS & CONTINUOUS VOICE LOOP CONTROLS */}
-          <View style={styles.stepsCard}>
+          <View
+            style={[
+              styles.stepsCard,
+              {
+                backgroundColor: colors.surface,
+                borderColor: colors.border,
+                borderWidth: 1,
+              },
+            ]}
+          >
             <View style={styles.stepsHeader}>
               <View>
-                <Text style={styles.stepsTitle}>Turn-by-Turn Voice Commands</Text>
-                <Text style={styles.stepsSubtitle}>
+                <Text style={[styles.stepsTitle, { color: colors.textPrimary }]}>
+                  Turn-by-Turn Voice Commands
+                </Text>
+                <Text style={[styles.stepsSubtitle, { color: colors.textSecondary }]}>
                   {voiceEnabled && autoVoiceWalk
                     ? 'Auto-guiding each turn in voice'
                     : voiceEnabled
@@ -737,7 +829,7 @@ export function InterchangeArModal({
                   onPress={() => setAutoVoiceWalk((v) => !v)}
                   style={[
                     styles.autoPillBtn,
-                    { backgroundColor: autoVoiceWalk ? '#16A34A' : 'rgba(255,255,255,0.12)' },
+                    { backgroundColor: autoVoiceWalk ? '#16A34A' : '#64748B' },
                   ]}
                 >
                   <Ionicons name={autoVoiceWalk ? 'play' : 'pause'} size={13} color="#FFFFFF" />
@@ -747,7 +839,7 @@ export function InterchangeArModal({
                 <Pressable
                   accessibilityRole="button"
                   onPress={() => speakCurrentStep(currentStep)}
-                  style={styles.speakBtn}
+                  style={[styles.speakBtn, { backgroundColor: '#0F172A' }]}
                 >
                   <Ionicons name="volume-high" size={14} color="#FFFFFF" />
                   <Text style={styles.speakBtnText}>{locale === 'hi' ? 'सुनें' : 'Speak'}</Text>
@@ -769,26 +861,32 @@ export function InterchangeArModal({
                   style={[
                     styles.stepRow,
                     {
-                      borderColor: active ? activeColor : 'rgba(255,255,255,0.14)',
-                      backgroundColor: active ? 'rgba(37,99,235,0.24)' : 'rgba(255,255,255,0.06)',
+                      borderColor: active ? activeColor : colors.border,
+                      backgroundColor: active ? `${activeColor}14` : colors.chipSurface,
                     },
                   ]}
                 >
                   <View
                     style={[
                       styles.stepBadge,
-                      { backgroundColor: active ? activeColor : 'rgba(255,255,255,0.16)' },
+                      { backgroundColor: active ? activeColor : '#64748B' },
                     ]}
                   >
                     <Text style={styles.stepNum}>{idx + 1}</Text>
                   </View>
                   <View style={styles.stepTextCol}>
-                    <Text style={styles.stepHead}>
+                    <Text style={[styles.stepHead, { color: colors.textPrimary }]}>
                       {step.distanceMeters}m · {locText.headline}
                     </Text>
-                    <Text style={styles.stepSub}>{locText.voice}</Text>
+                    <Text style={[styles.stepSub, { color: colors.textSecondary }]}>
+                      {locText.voice}
+                    </Text>
                   </View>
-                  <Ionicons name={getTurnIcon(step.turnType)} size={20} color="#CBD5E1" />
+                  <Ionicons
+                    name={getTurnIcon(step.turnType)}
+                    size={20}
+                    color={active ? colors.textPrimary : colors.textSecondary}
+                  />
                 </Pressable>
               );
             })}

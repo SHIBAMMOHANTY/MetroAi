@@ -387,7 +387,7 @@ export default function ActiveJourneyScreen() {
             style={styles.scroll}
             contentContainerStyle={[
               styles.scrollContent,
-              { paddingBottom: metrics.tabBarClearance },
+              { paddingBottom: metrics.tabBarClearance + 26 },
             ]}
             showsVerticalScrollIndicator={false}
           >
@@ -512,7 +512,7 @@ export default function ActiveJourneyScreen() {
             style={styles.scroll}
             contentContainerStyle={[
               styles.scrollContent,
-              { paddingBottom: metrics.tabBarClearance },
+              { paddingBottom: metrics.tabBarClearance + 26 },
             ]}
             showsVerticalScrollIndicator={false}
           >

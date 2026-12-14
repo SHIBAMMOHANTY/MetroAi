@@ -22,6 +22,7 @@ import { applyCityCatalogFeed } from '../src/providers/city-catalog-sync.js';
 import {
   bootstrapPublicGtfsDatasets,
   ensureCityGtfsBootstrapped,
+  hydrateCityFromBundledSnapshot,
   PUBLIC_GTFS_FEED_URLS,
   syncGtfsFeedUrlToRegistry,
 } from '../src/providers/gtfs-bootstrap.js';
@@ -703,5 +704,32 @@ describe('MetroAI API integration tests', () => {
     });
     expect(nearbyRes.statusCode).toBe(200);
     expect(nearbyRes.headers['cache-control']).toContain('s-maxage=300');
+  });
+
+  it('hydrates bundled GTFS snapshot cleanly and serves Edge-cached GET /journeys/plan', async () => {
+    const snapRegistry = new CityAdapterRegistry();
+    for (const ad of createIndianCityCatalogAdapters()) {
+      snapRegistry.register(ad);
+    }
+    const hydrated = hydrateCityFromBundledSnapshot('delhi-ncr', snapRegistry);
+    expect(hydrated).toBe(true);
+    expect(snapRegistry.getAdapter('delhi-ncr').getStations().length).toBeGreaterThan(200);
+
+    const snapApp = await buildApp({
+      config: loadConfig({ NODE_ENV: 'test', PORT: '3001' }),
+      registry: snapRegistry,
+    });
+    await snapApp.ready();
+
+    const planGetRes = await snapApp.inject({
+      method: 'GET',
+      url: '/v1/cities/delhi-ncr/journeys/plan?fromStationId=delhi-ncr:dashrath-puri&toStationId=delhi-ncr:khan-market&requireStepFree=false',
+    });
+    expect(planGetRes.statusCode).toBe(200);
+    expect(planGetRes.headers['cache-control']).toContain('s-maxage=3600');
+    const parsed = JourneyPlanResponseSchema.parse(planGetRes.json());
+    expect(parsed.data.options.length).toBeGreaterThan(0);
+
+    await snapApp.close();
   });
 });

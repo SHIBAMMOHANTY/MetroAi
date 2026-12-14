@@ -5,6 +5,7 @@ import { getAqiBadgeColors } from '../src/features/air-quality/useCityAirQuality
 import {
   computeCommuterProgress,
   computeRouteStopStatuses,
+  computeSlippyMapLayout,
   evaluateMetroServiceStatus,
   formatDistanceCompact,
   formatSpeedKmh,
@@ -1288,5 +1289,37 @@ describe('mobile services and state', () => {
       ],
     );
     expect(pf.shortLabel).toBe('PF 3 (Est.)');
+  });
+
+  it('computes CARTO street tiles and aligned pixel coordinates for Ola/Uber map layout', () => {
+    const layout = computeSlippyMapLayout({
+      points: [
+        { lat: 28.6045, lng: 77.081 },
+        { lat: 28.6328, lng: 77.2197 },
+      ],
+      width: 348,
+      height: 220,
+      dark: false,
+    });
+    expect(layout.zoom).toBeGreaterThanOrEqual(10);
+    expect(layout.zoom).toBeLessThanOrEqual(15);
+    expect(layout.tiles.length).toBeGreaterThan(0);
+    expect(layout.tiles[0]?.url).toContain('basemaps.cartocdn.com/rastertiles/voyager/');
+    expect(layout.points[0]).not.toBeNull();
+    expect(layout.points[1]).not.toBeNull();
+
+    const userCentered = computeSlippyMapLayout({
+      points: [
+        { lat: 28.6045, lng: 77.081 },
+        { lat: 28.6328, lng: 77.2197 },
+      ],
+      width: 348,
+      height: 220,
+      centerOverride: { lat: 28.6045, lng: 77.081 },
+      fixedZoom: 14,
+    });
+    expect(userCentered.zoom).toBe(14);
+    expect(userCentered.points[0]?.x).toBe(174);
+    expect(userCentered.points[0]?.y).toBe(110);
   });
 });

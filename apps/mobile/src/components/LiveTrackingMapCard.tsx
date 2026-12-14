@@ -1,8 +1,8 @@
 import { Ionicons } from '@expo/vector-icons';
 import type { NearbyStationResultDto } from '@metroai/contracts';
 import type { GeoPoint } from '@metroai/domain';
-import React, { useEffect, useMemo } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
 import Animated, {
   Easing,
   useAnimatedStyle,
@@ -23,16 +23,15 @@ import Svg, {
   Text as SvgText,
 } from 'react-native-svg';
 import {
+  computeSlippyMapLayout,
   formatDistanceCompact,
+  getLineBadgeStyle,
   projectGeoPointsToViewport,
   type ProjectedMapPoint,
   type TrackedRouteStop,
 } from '../features/journey/route-helpers';
-import { useThemeColors } from '../theme/ThemeProvider';
+import { useIsDarkMode, useThemeColors } from '../theme/ThemeProvider';
 import { radii, spacing, typography } from '../theme/tokens';
-
-const SVG_WIDTH = 340;
-const SVG_HEIGHT = 216;
 
 export function LiveTrackingMapCard({
   mode,
@@ -74,8 +73,13 @@ export function LiveTrackingMapCard({
   readonly onPressOpenInterchange?: () => void;
 }) {
   const colors = useThemeColors();
+  const isDark = useIsDarkMode();
   const reducedMotion = useReducedMotion();
   const pulse = useSharedValue(0);
+  const [mapWidth, setMapWidth] = useState(348);
+  const [followUserGps, setFollowUserGps] = useState(true);
+
+  const mapHeight = expanded ? 304 : 220;
 
   useEffect(() => {
     if (reducedMotion) {
@@ -92,22 +96,32 @@ export function LiveTrackingMapCard({
 
   const beaconStyle = useAnimatedStyle(() => ({
     opacity: 0.75 - pulse.value * 0.65,
-    transform: [{ scale: 0.9 + pulse.value * 0.8 }],
+    transform: [{ scale: 0.9 + pulse.value * 0.85 }],
   }));
 
   const projection = useMemo(() => {
     if (mode === 'active' && stops.length > 0) {
       const allGeo: (GeoPoint | null)[] = [userCoords, ...stops.map((s) => s.location)];
-      const projected = projectGeoPointsToViewport(allGeo);
-      const userPt = projected[0] ?? null;
+      const slippy = computeSlippyMapLayout({
+        points: allGeo,
+        width: mapWidth,
+        height: mapHeight,
+        dark: isDark,
+        centerOverride: followUserGps && userCoords ? userCoords : null,
+        ...(followUserGps && userCoords ? { fixedZoom: 14 } : {}),
+      });
+      const fallbackPts = projectGeoPointsToViewport(allGeo, mapWidth, mapHeight);
+      const userPt = slippy.points[0] ?? fallbackPts[0] ?? null;
       const stopPts = stops.map((stop, idx) => ({
         stop,
-        point: projected[idx + 1] ?? {
-          x: Math.round(32 + (idx / Math.max(1, stops.length - 1)) * (SVG_WIDTH - 64)),
-          y: idx % 2 === 0 ? 116 : 96,
-        },
+        point: slippy.points[idx + 1] ??
+          fallbackPts[idx + 1] ?? {
+            x: Math.round(32 + (idx / Math.max(1, stops.length - 1)) * (mapWidth - 64)),
+            y: idx % 2 === 0 ? mapHeight * 0.54 : mapHeight * 0.44,
+          },
       }));
       return {
+        tiles: slippy.tiles,
         userPt,
         stopPts,
         nearbyPts: [] as { item: NearbyStationResultDto; point: ProjectedMapPoint }[],
@@ -119,21 +133,31 @@ export function LiveTrackingMapCard({
       userCoords,
       ...visibleNearby.map((n) => n.station.location),
     ];
-    const projected = projectGeoPointsToViewport(allGeo);
-    const userPt = projected[0] ?? { x: SVG_WIDTH / 2, y: SVG_HEIGHT / 2 };
+    const slippy = computeSlippyMapLayout({
+      points: allGeo,
+      width: mapWidth,
+      height: mapHeight,
+      dark: isDark,
+      centerOverride: followUserGps && userCoords ? userCoords : null,
+      ...(followUserGps && userCoords ? { fixedZoom: 14 } : {}),
+    });
+    const fallbackPts = projectGeoPointsToViewport(allGeo, mapWidth, mapHeight);
+    const userPt = slippy.points[0] ?? fallbackPts[0] ?? { x: mapWidth / 2, y: mapHeight / 2 };
     const nearbyPts = visibleNearby.map((item, idx) => ({
       item,
-      point: projected[idx + 1] ?? {
-        x: Math.round(70 + idx * 52),
-        y: Math.round(idx % 2 === 0 ? 72 : 148),
-      },
+      point: slippy.points[idx + 1] ??
+        fallbackPts[idx + 1] ?? {
+          x: Math.round(64 + idx * 52),
+          y: Math.round(idx % 2 === 0 ? 74 : 150),
+        },
     }));
     return {
+      tiles: slippy.tiles,
       userPt,
       stopPts: [] as { stop: TrackedRouteStop; point: ProjectedMapPoint }[],
       nearbyPts,
     };
-  }, [mode, stops, userCoords, nearbyStations]);
+  }, [mode, stops, userCoords, nearbyStations, mapWidth, mapHeight, isDark, followUserGps]);
 
   const resolvedIdx = currentStopIndex ?? 0;
   const completedPolyline = projection.stopPts
@@ -158,322 +182,447 @@ export function LiveTrackingMapCard({
           { backgroundColor: colors.surface, borderColor: colors.border },
         ]}
       >
-        <View style={[styles.dockPulseDot, { backgroundColor: '#2563EB' }]} />
+        <View style={[styles.dockPulseDot, { backgroundColor: '#16A34A' }]} />
         <View style={styles.dockBody}>
           <Text numberOfLines={1} style={[styles.dockTitle, { color: colors.textPrimary }]}>
             {mode === 'active'
               ? `${currentStopName ?? 'Route'} → ${nextStopName ?? 'Destination'}`
               : nearbyStations[0]
                 ? `GPS: ${nearbyStations[0].station.name} (${formatDistanceCompact(nearbyStations[0].distanceMeters)})`
-                : 'Live GPS Map'}
+                : 'Live Street GPS Map'}
           </Text>
           <Text numberOfLines={1} style={[typography.caption, { color: colors.textSecondary }]}>
             {userCoords
-              ? `${userCoords.lat.toFixed(4)}, ${userCoords.lng.toFixed(4)} · ${etaLabel}`
-              : 'Tap to show live Zomato-style GPS map'}
+              ? `GPS ${userCoords.lat.toFixed(4)}, ${userCoords.lng.toFixed(4)} · ${etaLabel}`
+              : 'Scroll to top or tap Show Map for Ola/Uber-style tracking'}
           </Text>
         </View>
         <View style={[styles.dockExpandPill, { backgroundColor: colors.accentSoft }]}>
-          <Ionicons name="map-outline" size={13} color={colors.accent} />
-          <Text style={[styles.dockExpandText, { color: colors.accent }]}>Map</Text>
+          <Ionicons name="map" size={13} color={colors.accent} />
+          <Text style={[styles.dockExpandText, { color: colors.accent }]}>Show Map</Text>
         </View>
       </Pressable>
     );
   }
 
-  const mapHeight = expanded ? 286 : 210;
-
   return (
-    <View style={[styles.mapCardShell, { borderColor: colors.border }]}>
-      {/* TOP FLOATING ZOMATO / SWIGGY LIVE TRACKER PILLS */}
+    <View
+      style={[
+        styles.mapCardShell,
+        {
+          borderColor: colors.border,
+          backgroundColor: isDark ? '#18181B' : '#F1F5F9',
+        },
+      ]}
+    >
+      {/* TOP FLOATING GOOGLE MAPS / OLA / UBER TRACKER PILLS */}
       <View style={styles.topFloatingRow} pointerEvents="box-none">
-        <View style={styles.liveEtaBadge}>
+        <View
+          style={[
+            styles.liveEtaBadge,
+            {
+              backgroundColor: isDark ? 'rgba(24,24,27,0.92)' : 'rgba(255,255,255,0.95)',
+              borderColor: colors.border,
+            },
+          ]}
+        >
           <Animated.View style={[styles.etaPulseRing, beaconStyle]} />
           <View style={styles.etaLiveDot} />
-          <Text numberOfLines={1} style={styles.liveEtaText}>
+          <Text numberOfLines={1} style={[styles.liveEtaText, { color: colors.textPrimary }]}>
             {mode === 'active'
-              ? `${etaLabel} · ${speedLabel}`
+              ? `${etaLabel}${speedLabel && speedLabel !== 'GPS tracking' ? ` · ${speedLabel}` : ''}`
               : nearbyStations[0]
                 ? `Nearest ${formatDistanceCompact(nearbyStations[0].distanceMeters)}`
-                : 'Live GPS Radar'}
+                : 'Live GPS Map'}
           </Text>
         </View>
 
         <View style={styles.topRightBtns}>
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="Refresh current GPS position"
-            onPress={onPressGpsScan}
-            style={styles.floatingIconBtn}
+            accessibilityLabel={followUserGps ? 'Show full route overview' : 'Follow my live GPS'}
+            onPress={() => {
+              setFollowUserGps((prev) => !prev);
+              onPressGpsScan();
+            }}
+            style={[
+              styles.followModeBtn,
+              {
+                backgroundColor: followUserGps
+                  ? '#16A34A'
+                  : isDark
+                    ? 'rgba(24,24,27,0.92)'
+                    : 'rgba(255,255,255,0.95)',
+                borderColor: followUserGps ? '#15803D' : colors.border,
+              },
+            ]}
           >
-            <Ionicons name="locate" size={15} color="#FFFFFF" />
+            <Ionicons
+              name={followUserGps ? 'navigate' : 'locate'}
+              size={13}
+              color={followUserGps ? '#FFFFFF' : colors.textPrimary}
+            />
+            <Text
+              style={[
+                styles.followModeText,
+                { color: followUserGps ? '#FFFFFF' : colors.textPrimary },
+              ]}
+            >
+              {followUserGps ? 'My GPS' : 'Route'}
+            </Text>
           </Pressable>
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={expanded ? 'Compact map' : 'Expand map'}
             onPress={onToggleExpand}
-            style={styles.floatingIconBtn}
+            style={[
+              styles.floatingIconBtn,
+              {
+                backgroundColor: isDark ? 'rgba(24,24,27,0.92)' : 'rgba(255,255,255,0.95)',
+                borderColor: colors.border,
+              },
+            ]}
           >
             <Ionicons
               name={expanded ? 'contract-outline' : 'expand-outline'}
               size={15}
-              color="#FFFFFF"
+              color={colors.textPrimary}
             />
           </Pressable>
         </View>
       </View>
 
-      <Svg width="100%" height={mapHeight} viewBox={`0 0 ${SVG_WIDTH} ${SVG_HEIGHT}`}>
-        <Defs>
-          <SvgLinearGradient id="zomatoMapBg" x1="0" y1="0" x2="1" y2="1">
-            <Stop offset="0" stopColor="#0D1B36" />
-            <Stop offset="1" stopColor="#16284C" />
-          </SvgLinearGradient>
-        </Defs>
-
-        <Rect x="0" y="0" width={SVG_WIDTH} height={SVG_HEIGHT} fill="url(#zomatoMapBg)" />
-
-        {/* Subtle Urban Road & Block Grid */}
-        {[44, 88, 132, 176].map((gy) => (
-          <Line
-            key={`road-y-${gy}`}
-            x1="0"
-            y1={gy}
-            x2={SVG_WIDTH}
-            y2={gy}
-            stroke="rgba(148,163,184,0.11)"
-            strokeWidth={gy === 88 ? '5' : '1.5'}
+      {/* REAL WEB MERCATOR STREET MAP TILES + EXACT GEO-ALIGNED SVG ROUTE OVERLAY */}
+      <View
+        style={{ width: '100%', height: mapHeight, overflow: 'hidden', position: 'relative' }}
+        onLayout={(e) => {
+          const w = Math.round(e.nativeEvent.layout.width);
+          if (w > 120 && Math.abs(w - mapWidth) > 4) {
+            setMapWidth(w);
+          }
+        }}
+      >
+        {projection.tiles.map((tile) => (
+          <Image
+            key={tile.key}
+            source={{ uri: tile.url }}
+            style={{
+              position: 'absolute',
+              left: tile.left,
+              top: tile.top,
+              width: 256,
+              height: 256,
+            }}
+            resizeMode="cover"
           />
         ))}
-        {[68, 136, 204, 272].map((gx) => (
-          <Line
-            key={`road-x-${gx}`}
-            x1={gx}
-            y1="0"
-            x2={gx}
-            y2={SVG_HEIGHT}
-            stroke="rgba(148,163,184,0.1)"
-            strokeWidth={gx === 204 ? '4' : '1.5'}
-          />
-        ))}
-        <Line
-          x1="0"
-          y1="196"
-          x2={SVG_WIDTH}
-          y2="28"
-          stroke="rgba(56,189,248,0.08)"
-          strokeWidth="12"
-        />
 
-        {mode === 'radar' ? (
-          <>
-            {projection.userPt ? (
-              <>
-                <Circle
-                  cx={projection.userPt.x}
-                  cy={projection.userPt.y}
-                  r="76"
-                  fill="none"
-                  stroke="rgba(59,130,246,0.22)"
-                  strokeDasharray="4,4"
-                  strokeWidth="1.2"
-                />
-                <Circle
-                  cx={projection.userPt.x}
-                  cy={projection.userPt.y}
-                  r="42"
-                  fill="none"
-                  stroke="rgba(59,130,246,0.32)"
-                  strokeWidth="1.2"
-                />
-              </>
-            ) : null}
+        <Svg
+          width={mapWidth}
+          height={mapHeight}
+          viewBox={`0 0 ${mapWidth} ${mapHeight}`}
+          style={StyleSheet.absoluteFill}
+        >
+          {projection.tiles.length === 0 ? (
+            <>
+              <Defs>
+                <SvgLinearGradient id="fallbackStreetBg" x1="0" y1="0" x2="1" y2="1">
+                  <Stop offset="0" stopColor={isDark ? '#18181B' : '#E2E8F0'} />
+                  <Stop offset="1" stopColor={isDark ? '#27272A' : '#F8FAFC'} />
+                </SvgLinearGradient>
+              </Defs>
+              <Rect x="0" y="0" width={mapWidth} height={mapHeight} fill="url(#fallbackStreetBg)" />
+            </>
+          ) : null}
 
-            {projection.nearbyPts.map(({ item, point }, idx) => (
-              <G key={item.station.stationId}>
-                {projection.userPt ? (
-                  <Line
-                    x1={projection.userPt.x}
-                    y1={projection.userPt.y}
-                    x2={point.x}
-                    y2={point.y}
-                    stroke={idx === 0 ? '#22C55E' : 'rgba(148,163,184,0.38)'}
-                    strokeWidth={idx === 0 ? '2.5' : '1.3'}
+          {mode === 'radar' ? (
+            <>
+              {projection.userPt ? (
+                <>
+                  <Circle
+                    cx={projection.userPt.x}
+                    cy={projection.userPt.y}
+                    r="64"
+                    fill="rgba(37,99,235,0.08)"
+                    stroke="rgba(37,99,235,0.45)"
                     strokeDasharray="4,4"
+                    strokeWidth="1.4"
                   />
-                ) : null}
-                <Circle
-                  cx={point.x}
-                  cy={point.y}
-                  r={idx === 0 ? '8' : '6'}
-                  fill={idx === 0 ? '#16A34A' : '#3B82F6'}
-                  stroke="#FFFFFF"
-                  strokeWidth="2"
-                />
-                <SvgText
-                  x={point.x}
-                  y={point.y < 36 ? point.y + 18 : point.y - 12}
-                  fontSize="9"
-                  fontWeight="700"
-                  fill="#F8FAFC"
-                  textAnchor="middle"
-                >
-                  {item.station.name.slice(0, 15)}
-                </SvgText>
-              </G>
-            ))}
-          </>
-        ) : (
-          <>
-            {/* Remaining Metro Path */}
-            {remainingPolyline ? (
-              <Polyline
-                points={remainingPolyline}
-                fill="none"
-                stroke="rgba(148,163,184,0.5)"
-                strokeWidth="4.5"
-                strokeDasharray="6,5"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-            ) : null}
+                  <Circle
+                    cx={projection.userPt.x}
+                    cy={projection.userPt.y}
+                    r="34"
+                    fill="rgba(37,99,235,0.12)"
+                    stroke="rgba(37,99,235,0.55)"
+                    strokeWidth="1.2"
+                  />
+                </>
+              ) : null}
 
-            {/* Reached / Completed Metro Path */}
-            {completedPolyline ? (
-              <Polyline
-                points={completedPolyline}
-                fill="none"
-                stroke={lineColor}
-                strokeWidth="5.5"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-            ) : null}
-
-            {/* Station Dots & Key Labels */}
-            {projection.stopPts.map(({ stop, point }, idx) => {
-              const isReached = idx < resolvedIdx;
-              const isCurrent = idx === resolvedIdx;
-              const isDest = idx === projection.stopPts.length - 1;
-              const showLabel = idx === 0 || isCurrent || stop.isInterchangeHere || isDest;
-
-              return (
-                <G key={stop.key}>
+              {projection.nearbyPts.map(({ item, point }, idx) => (
+                <G key={item.station.stationId}>
+                  {projection.userPt ? (
+                    <Line
+                      x1={projection.userPt.x}
+                      y1={projection.userPt.y}
+                      x2={point.x}
+                      y2={point.y}
+                      stroke={idx === 0 ? '#16A34A' : '#2563EB'}
+                      strokeWidth={idx === 0 ? '3' : '1.6'}
+                      strokeDasharray="4,4"
+                    />
+                  ) : null}
                   <Circle
                     cx={point.x}
                     cy={point.y}
-                    r={stop.isInterchangeHere || isDest || isCurrent ? '6.5' : '3.8'}
-                    fill={
-                      isDest
-                        ? '#EF4444'
-                        : stop.isInterchangeHere
-                          ? '#F59E0B'
-                          : isReached || isCurrent
-                            ? lineColor
-                            : '#475569'
-                    }
+                    r={idx === 0 ? '8.5' : '6.5'}
+                    fill={idx === 0 ? '#16A34A' : '#2563EB'}
                     stroke="#FFFFFF"
-                    strokeWidth={stop.isInterchangeHere || isDest || isCurrent ? '2' : '1.2'}
+                    strokeWidth="2.5"
                   />
-                  {showLabel ? (
-                    <SvgText
-                      x={point.x}
-                      y={point.y < 36 ? point.y + 16 : point.y - 11}
-                      fontSize="8.5"
-                      fontWeight={isCurrent || stop.isInterchangeHere ? '800' : '600'}
-                      fill={stop.isInterchangeHere ? '#FDE68A' : isDest ? '#FCA5A5' : '#F8FAFC'}
-                      textAnchor="middle"
-                    >
-                      {stop.name.slice(0, 14)}
-                    </SvgText>
-                  ) : null}
+                  <Rect
+                    x={point.x - 42}
+                    y={point.y < 38 ? point.y + 11 : point.y - 24}
+                    width="84"
+                    height="15"
+                    rx="7"
+                    fill="rgba(15,23,42,0.84)"
+                  />
+                  <SvgText
+                    x={point.x}
+                    y={point.y < 38 ? point.y + 21.5 : point.y - 13.5}
+                    fontSize="8.5"
+                    fontWeight="700"
+                    fill="#FFFFFF"
+                    textAnchor="middle"
+                  >
+                    {item.station.name.slice(0, 14)}
+                  </SvgText>
                 </G>
-              );
-            })}
-
-            {/* Live Metro Train Indicator */}
-            {activeTrainPoint ? (
-              <G>
-                <Circle
-                  cx={activeTrainPoint.x}
-                  cy={activeTrainPoint.y}
-                  r="13"
-                  fill={lineColor}
-                  fillOpacity={0.32}
-                />
-                <Rect
-                  x={activeTrainPoint.x - 10}
-                  y={activeTrainPoint.y - 10}
-                  width="20"
-                  height="20"
-                  rx="10"
-                  fill={lineColor}
+              ))}
+            </>
+          ) : (
+            <>
+              {/* Outer white Google Maps/Uber-style road casing */}
+              {projection.stopPts.length > 1 ? (
+                <Polyline
+                  points={projection.stopPts.map((p) => `${p.point.x},${p.point.y}`).join(' ')}
+                  fill="none"
                   stroke="#FFFFFF"
-                  strokeWidth="2"
+                  strokeOpacity={0.92}
+                  strokeWidth="8.5"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
                 />
-                <SvgText
-                  x={activeTrainPoint.x}
-                  y={activeTrainPoint.y + 3.5}
-                  fontSize="9"
-                  fontWeight="900"
-                  fill="#FFFFFF"
-                  textAnchor="middle"
-                >
-                  M
-                </SvgText>
-              </G>
-            ) : null}
-          </>
-        )}
+              ) : null}
 
-        {/* Pulsing Blue GPS "YOU" Beacon */}
-        {projection.userPt ? (
-          <G>
-            <Circle
-              cx={projection.userPt.x}
-              cy={projection.userPt.y}
-              r="14"
-              fill="#3B82F6"
-              fillOpacity={0.34}
-            />
-            <Circle
-              cx={projection.userPt.x}
-              cy={projection.userPt.y}
-              r="6.5"
-              fill="#2563EB"
-              stroke="#FFFFFF"
-              strokeWidth="2.5"
-            />
-            <SvgText
-              x={projection.userPt.x}
-              y={projection.userPt.y + 19}
-              fontSize="8.5"
-              fontWeight="800"
-              fill="#93C5FD"
-              textAnchor="middle"
-            >
-              YOU
-            </SvgText>
-          </G>
-        ) : null}
-      </Svg>
+              {/* Per-leg official metro colored route segments */}
+              {projection.stopPts.slice(0, -1).map(({ stop, point }, idx) => {
+                const nextPt = projection.stopPts[idx + 1]?.point;
+                if (!nextPt) return null;
+                const segStyle = getLineBadgeStyle(stop.lineId, stop.lineName, stop.lineColorHex);
+                const isAhead = idx >= resolvedIdx;
+                return (
+                  <Line
+                    key={`seg-${stop.key}`}
+                    x1={point.x}
+                    y1={point.y}
+                    x2={nextPt.x}
+                    y2={nextPt.y}
+                    stroke={segStyle.stripe}
+                    strokeOpacity={isAhead ? 0.72 : 1}
+                    strokeWidth="5"
+                    {...(isAhead ? { strokeDasharray: '7,4' } : {})}
+                    strokeLinecap="round"
+                  />
+                );
+              })}
 
-      {/* BOTTOM FLOATING ZOMATO / SWIGGY LIVE GPS TELEMETRY STRIP */}
-      <View style={styles.bottomOverlayStrip}>
+              {/* Highlight completed route solid */}
+              {completedPolyline ? (
+                <Polyline
+                  points={completedPolyline}
+                  fill="none"
+                  stroke={lineColor}
+                  strokeWidth="5"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              ) : null}
+
+              {remainingPolyline && projection.stopPts.length <= 1 ? (
+                <Polyline
+                  points={remainingPolyline}
+                  fill="none"
+                  stroke={lineColor}
+                  strokeWidth="4.5"
+                  strokeDasharray="6,5"
+                />
+              ) : null}
+
+              {/* Station Nodes + Origin / Interchange / Destination Labels */}
+              {projection.stopPts.map(({ stop, point }, idx) => {
+                const isFirst = idx === 0;
+                const isCurrent = idx === resolvedIdx;
+                const isDest = idx === projection.stopPts.length - 1;
+                const showLabel = isFirst || isCurrent || stop.isInterchangeHere || isDest;
+
+                return (
+                  <G key={stop.key}>
+                    <Circle
+                      cx={point.x}
+                      cy={point.y}
+                      r={isFirst || stop.isInterchangeHere || isDest || isCurrent ? '7' : '4'}
+                      fill={
+                        isFirst
+                          ? '#16A34A'
+                          : isDest
+                            ? '#EF4444'
+                            : stop.isInterchangeHere
+                              ? '#F59E0B'
+                              : '#0F172A'
+                      }
+                      stroke="#FFFFFF"
+                      strokeWidth={isFirst || stop.isInterchangeHere || isDest ? '2.5' : '1.5'}
+                    />
+                    {showLabel ? (
+                      <>
+                        <Rect
+                          x={point.x - 42}
+                          y={point.y < 38 ? point.y + 10 : point.y - 25}
+                          width="84"
+                          height="15"
+                          rx="7"
+                          fill="rgba(15,23,42,0.86)"
+                        />
+                        <SvgText
+                          x={point.x}
+                          y={point.y < 38 ? point.y + 20.5 : point.y - 14.5}
+                          fontSize="8"
+                          fontWeight="800"
+                          fill={
+                            isFirst
+                              ? '#86EFAC'
+                              : stop.isInterchangeHere
+                                ? '#FDE68A'
+                                : isDest
+                                  ? '#FCA5A5'
+                                  : '#FFFFFF'
+                          }
+                          textAnchor="middle"
+                        >
+                          {stop.name.slice(0, 14)}
+                        </SvgText>
+                      </>
+                    ) : null}
+                  </G>
+                );
+              })}
+
+              {/* Moving Metro Marker */}
+              {activeTrainPoint ? (
+                <G>
+                  <Circle
+                    cx={activeTrainPoint.x}
+                    cy={activeTrainPoint.y}
+                    r="14"
+                    fill={lineColor}
+                    fillOpacity={0.28}
+                  />
+                  <Rect
+                    x={activeTrainPoint.x - 10}
+                    y={activeTrainPoint.y - 10}
+                    width="20"
+                    height="20"
+                    rx="10"
+                    fill={lineColor}
+                    stroke="#FFFFFF"
+                    strokeWidth="2.2"
+                  />
+                  <SvgText
+                    x={activeTrainPoint.x}
+                    y={activeTrainPoint.y + 3.5}
+                    fontSize="9.5"
+                    fontWeight="900"
+                    fill="#FFFFFF"
+                    textAnchor="middle"
+                  >
+                    M
+                  </SvgText>
+                </G>
+              ) : null}
+            </>
+          )}
+
+          {/* Live GPS Blue "YOU" Marker */}
+          {projection.userPt ? (
+            <G>
+              <Circle
+                cx={projection.userPt.x}
+                cy={projection.userPt.y}
+                r="15"
+                fill="#2563EB"
+                fillOpacity={0.28}
+              />
+              <Circle
+                cx={projection.userPt.x}
+                cy={projection.userPt.y}
+                r="7"
+                fill="#2563EB"
+                stroke="#FFFFFF"
+                strokeWidth="2.5"
+              />
+              <Rect
+                x={projection.userPt.x - 16}
+                y={projection.userPt.y + 10}
+                width="32"
+                height="13"
+                rx="6.5"
+                fill="#1D4ED8"
+              />
+              <SvgText
+                x={projection.userPt.x}
+                y={projection.userPt.y + 19.5}
+                fontSize="8"
+                fontWeight="800"
+                fill="#FFFFFF"
+                textAnchor="middle"
+              >
+                YOU
+              </SvgText>
+            </G>
+          ) : null}
+        </Svg>
+
+        <View style={styles.attributionBadge} pointerEvents="none">
+          <Text style={styles.attributionText}>© OpenStreetMap · CARTO</Text>
+        </View>
+      </View>
+
+      {/* BOTTOM FLOATING OLA / UBER / RAPIDO LIVE GPS STRIP */}
+      <View
+        style={[
+          styles.bottomOverlayStrip,
+          {
+            backgroundColor: colors.surface,
+            borderTopColor: colors.border,
+          },
+        ]}
+      >
         <View style={styles.bottomTextCol}>
-          <Text numberOfLines={1} style={styles.bottomHeadline}>
+          <Text numberOfLines={1} style={[styles.bottomHeadline, { color: colors.textPrimary }]}>
             {mode === 'active'
-              ? `${currentStopName ?? 'Starting'} → ${nextStopName ?? 'Final Stop'}`
+              ? `${currentStopName ?? 'Route Overview'} → ${nextStopName ?? 'Destination'}`
               : nearbyStations[0]
                 ? `Nearest: ${nearbyStations[0].station.name}`
-                : `Live ${lineLabel} Radar`}
+                : `Live ${lineLabel} Map`}
           </Text>
-          <Text numberOfLines={1} style={styles.bottomSub}>
+          <Text numberOfLines={1} style={[styles.bottomSub, { color: colors.textSecondary }]}>
             {userCoords
               ? `GPS ${userCoords.lat.toFixed(4)}, ${userCoords.lng.toFixed(4)}${
-                  distanceToStopMeters !== null ? ` · ${distanceToStopMeters}m from stop` : ''
+                  distanceToStopMeters !== null ? ` · ${distanceToStopMeters}m from station` : ''
                 }`
-              : 'Tap GPS button to lock live coordinates'}
+              : 'Tap My GPS above to follow your live location'}
           </Text>
         </View>
 
@@ -497,7 +646,6 @@ const styles = StyleSheet.create({
     borderRadius: 20,
     overflow: 'hidden',
     borderWidth: 1,
-    backgroundColor: '#0D1B36',
     position: 'relative',
   },
   topFloatingRow: {
@@ -514,9 +662,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    backgroundColor: 'rgba(15,23,42,0.88)',
     borderWidth: 1,
-    borderColor: 'rgba(148,163,184,0.3)',
     paddingHorizontal: 10,
     paddingVertical: 6,
     borderRadius: radii.pill,
@@ -536,7 +682,6 @@ const styles = StyleSheet.create({
     backgroundColor: '#22C55E',
   },
   liveEtaText: {
-    color: '#FFFFFF',
     fontSize: 11.5,
     fontWeight: '800',
   },
@@ -544,15 +689,40 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     gap: 6,
   },
+  followModeBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    height: 32,
+    paddingHorizontal: 10,
+    borderRadius: 16,
+    borderWidth: 1,
+  },
+  followModeText: {
+    fontSize: 11,
+    fontWeight: '800',
+  },
   floatingIconBtn: {
     width: 32,
     height: 32,
     borderRadius: 16,
-    backgroundColor: 'rgba(15,23,42,0.88)',
     borderWidth: 1,
-    borderColor: 'rgba(148,163,184,0.3)',
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  attributionBadge: {
+    position: 'absolute',
+    bottom: 6,
+    right: 8,
+    backgroundColor: 'rgba(15,23,42,0.58)',
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 6,
+  },
+  attributionText: {
+    color: '#F8FAFC',
+    fontSize: 9,
+    fontWeight: '600',
   },
   bottomOverlayStrip: {
     flexDirection: 'row',
@@ -560,10 +730,8 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     gap: 10,
     paddingHorizontal: spacing.sm + 4,
-    paddingVertical: 10,
-    backgroundColor: 'rgba(15,23,42,0.94)',
+    paddingVertical: 9,
     borderTopWidth: 1,
-    borderTopColor: 'rgba(148,163,184,0.18)',
   },
   bottomTextCol: {
     flex: 1,
@@ -571,12 +739,10 @@ const styles = StyleSheet.create({
     gap: 2,
   },
   bottomHeadline: {
-    color: '#FFFFFF',
     fontSize: 13,
     fontWeight: '800',
   },
   bottomSub: {
-    color: '#93C5FD',
     fontSize: 11,
     fontWeight: '600',
   },

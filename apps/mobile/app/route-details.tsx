@@ -2,15 +2,26 @@ import { Ionicons } from '@expo/vector-icons';
 import { BlurTargetView } from 'expo-blur';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useRouter } from 'expo-router';
-import React, { useEffect, useMemo, useRef, type ComponentRef } from 'react';
-import { Pressable, ScrollView, Share, StyleSheet, Text, View } from 'react-native';
+import React, { useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
+import {
+  Pressable,
+  ScrollView,
+  Share,
+  StyleSheet,
+  Text,
+  View,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
+} from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { GlassCard } from '../src/components/GlassCard';
+import { LiveTrackingMapCard } from '../src/components/LiveTrackingMapCard';
 import { MetroOperatingStatusBanner } from '../src/components/MetroOperatingStatusBanner';
 import { RouteTimelineView } from '../src/components/RouteTimelineView';
 import { StateView } from '../src/components/StateView';
 import {
   evaluateMetroServiceStatus,
+  getLineBadgeStyle,
   matchLiveJourneyProgress,
 } from '../src/features/journey/route-helpers';
 import { PrimaryPillButton } from '../src/features/onboarding/OnboardingChrome';
@@ -107,6 +118,10 @@ export default function RouteDetailsScreen() {
     ? savedRoutes.some((r) => r.routeId === selectedRouteOption.routeId)
     : false;
 
+  const [mapCollapsed, setMapCollapsed] = useState(false);
+  const [mapExpanded, setMapExpanded] = useState(false);
+  const scrollRef = useRef<ComponentRef<typeof ScrollView> | null>(null);
+
   const firstMetroWindow = selectedRouteOption?.legs.find(
     (leg) => leg.mode === 'metro',
   )?.operatingWindow;
@@ -118,6 +133,35 @@ export default function RouteDetailsScreen() {
       }),
     [firstMetroWindow?.firstTrainTime, firstMetroWindow?.lastTrainTime],
   );
+
+  const firstMetroLeg = selectedRouteOption?.legs.find((l) => l.mode === 'metro') ?? null;
+  const activeLineStyle = getLineBadgeStyle(
+    firstMetroLeg?.lineId ?? null,
+    firstMetroLeg?.lineName,
+    firstMetroLeg?.lineColorHex,
+  );
+
+  const handleDetailsScroll = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
+    const y = e.nativeEvent.contentOffset.y;
+    if (y > 48 && !mapCollapsed) {
+      setMapCollapsed(true);
+    } else if (y <= 14 && mapCollapsed) {
+      setMapCollapsed(false);
+    }
+  };
+
+  const revealRouteMap = async () => {
+    setMapCollapsed(false);
+    setMapExpanded((prev) => (mapCollapsed ? false : !prev));
+    scrollRef.current?.scrollTo({ y: 0, animated: true });
+    const status = await expoPermissionAdapter.getForegroundLocationStatus();
+    if (status === 'foreground_only' || status === 'precise_granted') {
+      const pos = await expoPermissionAdapter.getCurrentCoords();
+      if (pos) {
+        setLastKnownCoords({ lat: pos.lat, lng: pos.lng, speedMps: null, updatedAt: Date.now() });
+      }
+    }
+  };
 
   const handleShare = async () => {
     if (!selectedRouteOption) return;
@@ -161,7 +205,21 @@ export default function RouteDetailsScreen() {
             {t('routeDetailsTitle')}
           </Text>
 
-          <View style={{ width: layout.minTouchTarget }} />
+          {selectedRouteOption ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Toggle live street map"
+              onPress={() => void revealRouteMap()}
+              style={[styles.mapHeaderBtn, { backgroundColor: colors.accent }]}
+            >
+              <Ionicons name="map" size={14} color="#FFFFFF" />
+              <Text style={styles.mapHeaderBtnText}>
+                {mapCollapsed ? 'Map' : mapExpanded ? 'Compact' : 'Expand'}
+              </Text>
+            </Pressable>
+          ) : (
+            <View style={{ width: layout.minTouchTarget }} />
+          )}
         </View>
 
         {!selectedRouteOption ? (
@@ -176,16 +234,70 @@ export default function RouteDetailsScreen() {
           </GlassCard>
         ) : (
           <>
+            {/* OLA / UBER / RAPIDO LIVE STREET-TILE ROUTE MAP */}
+            <LiveTrackingMapCard
+              mode="active"
+              collapsed={mapCollapsed}
+              expanded={mapExpanded}
+              lineColor={activeLineStyle.stripe}
+              lineLabel={activeLineStyle.label}
+              stops={liveMatch?.timelineStops ?? []}
+              currentStopIndex={liveMatch?.currentStopIndex ?? null}
+              userCoords={
+                lastKnownCoords ? { lat: lastKnownCoords.lat, lng: lastKnownCoords.lng } : null
+              }
+              nearbyStations={[]}
+              speedLabel={`${selectedRouteOption.totalEstimatedMinutes} min route`}
+              etaLabel={`~${selectedRouteOption.totalEstimatedMinutes} min`}
+              distanceToStopMeters={liveMatch?.distanceToCurrentMeters ?? null}
+              currentStopName={liveMatch?.currentStop?.name ?? null}
+              nextStopName={liveMatch?.nextStop?.name ?? null}
+              onToggleExpand={() => setMapExpanded((v) => !v)}
+              onToggleCollapse={() => {
+                setMapCollapsed(false);
+                scrollRef.current?.scrollTo({ y: 0, animated: true });
+              }}
+              onPressGpsScan={() => void revealRouteMap()}
+              onPressOpenInterchange={() => {
+                const targetStop =
+                  liveMatch?.upcomingInterchange ??
+                  liveMatch?.currentStop ??
+                  liveMatch?.timelineStops[0];
+                if (!targetStop) return;
+                openInterchangeGuide({
+                  stationId: targetStop.stationId,
+                  stationName: targetStop.name,
+                  stationLocation: targetStop.location,
+                  fromLineId: targetStop.lineId,
+                  fromLineName: targetStop.lineName,
+                  fromLineColorHex: targetStop.lineColorHex,
+                  toLineId: targetStop.transferToLineId,
+                  toLineName: targetStop.transferToLineName,
+                  toLineColorHex: targetStop.transferToLineColorHex,
+                  towards: targetStop.transferToTowards ?? targetStop.towards,
+                  walkMinutes: targetStop.transferWalkMinutes || 2,
+                  gates: targetStop.gates,
+                  stepFree: selectedRouteOption.stepFreeVerified,
+                });
+              }}
+            />
+
             <ScrollView
+              ref={scrollRef}
+              onScroll={handleDetailsScroll}
+              scrollEventThrottle={16}
               style={styles.scroll}
               contentContainerStyle={styles.scrollContent}
               showsVerticalScrollIndicator={false}
             >
+              <View style={styles.sheetDragHandleRow}>
+                <View style={[styles.sheetDragHandle, { backgroundColor: colors.border }]} />
+              </View>
               <View style={{ marginBottom: spacing.sm }}>
                 <MetroOperatingStatusBanner
                   status={routeServiceStatus}
                   blurTarget={backdropRef}
-                  compact={routeServiceStatus.state === 'running'}
+                  compact
                 />
               </View>
 
@@ -335,6 +447,28 @@ const styles = StyleSheet.create({
   headerTitle: {
     fontSize: 19,
     fontWeight: '800',
+  },
+  mapHeaderBtn: {
+    minHeight: 36,
+    borderRadius: radii.pill,
+    paddingHorizontal: 11,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  mapHeaderBtnText: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  sheetDragHandleRow: {
+    alignItems: 'center',
+    paddingVertical: 4,
+  },
+  sheetDragHandle: {
+    width: 38,
+    height: 4,
+    borderRadius: 2,
   },
   scroll: {
     flex: 1,

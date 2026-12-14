@@ -9,11 +9,49 @@ const CityParamSchema = z.object({
   cityCode: CityCodeSchema,
 });
 
+const JourneyPlanQuerySchema = z.object({
+  fromStationId: z.string().min(1).max(120),
+  toStationId: z.string().min(1).max(120),
+  requireStepFree: z
+    .enum(['true', 'false'])
+    .transform((v) => v === 'true')
+    .default('false'),
+  userConfirmedLocation: z
+    .enum(['true', 'false'])
+    .transform((v) => v === 'true')
+    .default('false'),
+});
+
 export function registerJourneyPlanningModule(
   app: FastifyInstance,
   registry: CityAdapterRegistry,
 ): void {
   const useCase = new PlanJourneyUseCase(registry);
+
+  app.get(
+    '/v1/cities/:cityCode/journeys/plan',
+    {
+      schema: {
+        tags: ['journeys'],
+        summary: 'Edge-cacheable metro journey planner with static schedule fallback',
+      },
+    },
+    async (request, reply) => {
+      const { cityCode } = CityParamSchema.parse(request.params);
+      const query = JourneyPlanQuerySchema.parse(request.query);
+      const result = useCase.execute(cityCode, {
+        fromStationId: query.fromStationId,
+        toStationId: query.toStationId,
+        requireStepFree: query.requireStepFree,
+        userConfirmedLocation: query.userConfirmedLocation,
+      });
+      reply.header(
+        'Cache-Control',
+        'public, max-age=300, s-maxage=3600, stale-while-revalidate=86400',
+      );
+      return sendSuccess(reply, request, result);
+    },
+  );
 
   app.post(
     '/v1/cities/:cityCode/journeys/plan',

@@ -837,3 +837,137 @@ export function resolveLegPlatformDisplay(
     isEstimated: true,
   };
 }
+
+export interface SlippyMapTile {
+  readonly key: string;
+  readonly zoom: number;
+  readonly tileX: number;
+  readonly tileY: number;
+  readonly left: number;
+  readonly top: number;
+  readonly url: string;
+}
+
+export interface SlippyMapLayout {
+  readonly zoom: number;
+  readonly tiles: readonly SlippyMapTile[];
+  readonly points: readonly (ProjectedMapPoint | null)[];
+}
+
+function lngToWorldX(lng: number, zoom: number): number {
+  return ((lng + 180) / 360) * 256 * Math.pow(2, zoom);
+}
+
+function latToWorldY(lat: number, zoom: number): number {
+  const clamped = Math.max(-85, Math.min(85, lat));
+  const sinLat = Math.sin((clamped * Math.PI) / 180);
+  const ratio = 0.5 - Math.log((1 + sinLat) / (1 - sinLat)) / (4 * Math.PI);
+  return ratio * 256 * Math.pow(2, zoom);
+}
+
+/**
+ * Computes Web Mercator raster tiles + exact pixel coordinates for real street-map rendering
+ * (Google Maps / Ola / Uber / Rapido style) with zero native map SDK dependency.
+ */
+export function computeSlippyMapLayout(params: {
+  readonly points: readonly (GeoPoint | null | undefined)[];
+  readonly width: number;
+  readonly height: number;
+  readonly dark?: boolean;
+  readonly centerOverride?: GeoPoint | null;
+  readonly fixedZoom?: number;
+}): SlippyMapLayout {
+  const { width, height, dark = false, centerOverride, fixedZoom } = params;
+  const hasCenterOverride = isValidGeoPoint(centerOverride);
+  const valid = params.points.filter(isValidGeoPoint);
+  if (valid.length === 0 && !hasCenterOverride) {
+    return {
+      zoom: 12,
+      tiles: [],
+      points: params.points.map(() => null),
+    };
+  }
+
+  let chosenZoom = fixedZoom ?? 14;
+  let centerWorldX: number;
+  let centerWorldY: number;
+
+  if (hasCenterOverride) {
+    chosenZoom = fixedZoom ?? 14;
+    centerWorldX = lngToWorldX(centerOverride.lng, chosenZoom);
+    centerWorldY = latToWorldY(centerOverride.lat, chosenZoom);
+  } else {
+    const first = valid[0];
+    if (!first) {
+      return {
+        zoom: 12,
+        tiles: [],
+        points: params.points.map(() => null),
+      };
+    }
+    let minLat = first.lat;
+    let maxLat = first.lat;
+    let minLng = first.lng;
+    let maxLng = first.lng;
+    for (const pt of valid) {
+      if (pt.lat < minLat) minLat = pt.lat;
+      if (pt.lat > maxLat) maxLat = pt.lat;
+      if (pt.lng < minLng) minLng = pt.lng;
+      if (pt.lng > maxLng) maxLng = pt.lng;
+    }
+
+    if (fixedZoom !== undefined) {
+      chosenZoom = fixedZoom;
+    } else if (valid.length > 1) {
+      const usableW = Math.max(80, width - 76);
+      const usableH = Math.max(80, height - 76);
+      for (let z = 15; z >= 10; z--) {
+        const spanX = lngToWorldX(maxLng, z) - lngToWorldX(minLng, z);
+        const spanY = latToWorldY(minLat, z) - latToWorldY(maxLat, z);
+        if (spanX <= usableW && spanY <= usableH) {
+          chosenZoom = z;
+          break;
+        }
+        chosenZoom = z;
+      }
+    }
+
+    centerWorldX = (lngToWorldX(minLng, chosenZoom) + lngToWorldX(maxLng, chosenZoom)) / 2;
+    centerWorldY = (latToWorldY(maxLat, chosenZoom) + latToWorldY(minLat, chosenZoom)) / 2;
+  }
+
+  const originX = centerWorldX - width / 2;
+  const originY = centerWorldY - height / 2;
+
+  const maxTileIdx = Math.pow(2, chosenZoom) - 1;
+  const txStart = Math.max(0, Math.floor(originX / 256));
+  const txEnd = Math.min(maxTileIdx, Math.floor((originX + width) / 256));
+  const tyStart = Math.max(0, Math.floor(originY / 256));
+  const tyEnd = Math.min(maxTileIdx, Math.floor((originY + height) / 256));
+  const styleSlug = dark ? 'dark_all' : 'voyager';
+
+  const tiles: SlippyMapTile[] = [];
+  for (let tx = txStart; tx <= txEnd; tx++) {
+    for (let ty = tyStart; ty <= tyEnd; ty++) {
+      tiles.push({
+        key: `${chosenZoom}-${tx}-${ty}`,
+        zoom: chosenZoom,
+        tileX: tx,
+        tileY: ty,
+        left: Math.round(tx * 256 - originX),
+        top: Math.round(ty * 256 - originY),
+        url: `https://basemaps.cartocdn.com/rastertiles/${styleSlug}/${chosenZoom}/${tx}/${ty}.png`,
+      });
+    }
+  }
+
+  const projected = params.points.map((pt) => {
+    if (!isValidGeoPoint(pt)) return null;
+    return {
+      x: Math.round((lngToWorldX(pt.lng, chosenZoom) - originX) * 10) / 10,
+      y: Math.round((latToWorldY(pt.lat, chosenZoom) - originY) * 10) / 10,
+    };
+  });
+
+  return { zoom: chosenZoom, tiles, points: projected };
+}
