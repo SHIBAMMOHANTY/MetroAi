@@ -546,3 +546,155 @@ export function computeRouteStopStatuses(
     },
   };
 }
+
+export type MetroServiceState = 'running' | 'closing_soon' | 'closed';
+
+export interface MetroServiceStatus {
+  readonly state: MetroServiceState;
+  readonly badgeLabel: string;
+  readonly headline: string;
+  readonly detail: string;
+  readonly countdownLabel: string;
+  readonly firstTrainTime: string;
+  readonly lastTrainTime: string;
+  readonly firstTrain12h: string;
+  readonly lastTrain12h: string;
+  readonly currentClock12h: string;
+}
+
+function parseHhMmToMinutes(value: string | null | undefined, fallbackMinutes: number): number {
+  if (!value) return fallbackMinutes;
+  const match = /^(\d{1,2}):(\d{2})/.exec(value.trim());
+  if (!match) return fallbackMinutes;
+  const rawHour = Number(match[1]);
+  const minute = Number(match[2]);
+  if (!Number.isFinite(rawHour) || !Number.isFinite(minute) || minute < 0 || minute > 59) {
+    return fallbackMinutes;
+  }
+  const hour = rawHour === 24 ? 0 : rawHour;
+  if (hour < 0 || hour > 23) return fallbackMinutes;
+  return hour * 60 + minute;
+}
+
+/**
+ * Formats 24-hour `HH:MM` (or minute offset 0-1439) to concise 12-hour clock (`6:00 AM`).
+ */
+export function formatClock12hFromMinutes(totalMinutes: number): string {
+  const normalized = ((Math.round(totalMinutes) % 1440) + 1440) % 1440;
+  const h24 = Math.floor(normalized / 60);
+  const mm = normalized % 60;
+  const suffix = h24 >= 12 ? 'PM' : 'AM';
+  const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+  return `${h12}:${String(mm).padStart(2, '0')} ${suffix}`;
+}
+
+function formatDurationCompact(totalMinutes: number): string {
+  const clamped = Math.max(0, Math.round(totalMinutes));
+  const hours = Math.floor(clamped / 60);
+  const mins = clamped % 60;
+  if (hours === 0) return `${mins}m`;
+  if (mins === 0) return `${hours}h`;
+  return `${hours}h ${mins}m`;
+}
+
+function readLocalClockMinutes(now: Date, timeZone: string): number {
+  try {
+    const formatted = new Intl.DateTimeFormat('en-GB', {
+      timeZone,
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).format(now);
+    const parsed = parseHhMmToMinutes(formatted, -1);
+    if (parsed >= 0) return parsed;
+  } catch {
+    // Fallback to device local time if Intl timezone identifier is unavailable.
+  }
+  return now.getHours() * 60 + now.getMinutes();
+}
+
+/**
+ * Evaluates live Metro operating status (`running` / `closing_soon` / `closed`) against
+ * the line or city's static GTFS first/last train bounds in city local timezone.
+ * Clearly distinguishes static schedule estimates from live operator PIS feeds.
+ */
+export function evaluateMetroServiceStatus(params?: {
+  readonly firstTrainTime?: string | null;
+  readonly lastTrainTime?: string | null;
+  readonly now?: Date;
+  readonly timeZone?: string;
+}): MetroServiceStatus {
+  const firstTrainTime = params?.firstTrainTime?.trim() || '06:00';
+  const lastTrainTime = params?.lastTrainTime?.trim() || '23:00';
+  const firstMin = parseHhMmToMinutes(firstTrainTime, 6 * 60);
+  const lastMin = parseHhMmToMinutes(lastTrainTime, 23 * 60);
+  const nowMinutes = readLocalClockMinutes(
+    params?.now ?? new Date(),
+    params?.timeZone ?? 'Asia/Kolkata',
+  );
+
+  const firstTrain12h = formatClock12hFromMinutes(firstMin);
+  const lastTrain12h = formatClock12hFromMinutes(lastMin);
+  const currentClock12h = formatClock12hFromMinutes(nowMinutes);
+
+  const wrapsMidnight = lastMin < firstMin;
+  const isActive = wrapsMidnight
+    ? nowMinutes >= firstMin || nowMinutes <= lastMin
+    : nowMinutes >= firstMin && nowMinutes <= lastMin;
+
+  if (isActive) {
+    const minutesUntilClose = wrapsMidnight
+      ? nowMinutes <= lastMin
+        ? lastMin - nowMinutes
+        : 1440 - nowMinutes + lastMin
+      : lastMin - nowMinutes;
+
+    if (minutesUntilClose <= 35) {
+      return {
+        state: 'closing_soon',
+        badgeLabel: 'Closing Soon',
+        headline: `Last metro at ${lastTrain12h} (Closes in ${formatDurationCompact(minutesUntilClose)})`,
+        detail: `Hours: ${firstTrain12h} – ${lastTrain12h} · Board soon or verify last train at station.`,
+        countdownLabel: `Closes in ${formatDurationCompact(minutesUntilClose)}`,
+        firstTrainTime,
+        lastTrainTime,
+        firstTrain12h,
+        lastTrain12h,
+        currentClock12h,
+      };
+    }
+
+    return {
+      state: 'running',
+      badgeLabel: 'Metro Running',
+      headline: `Trains running now · Till ${lastTrain12h}`,
+      detail: `Service hours: ${firstTrain12h} – ${lastTrain12h} (Schedule est.)`,
+      countdownLabel: `Till ${lastTrain12h}`,
+      firstTrainTime,
+      lastTrainTime,
+      firstTrain12h,
+      lastTrain12h,
+      currentClock12h,
+    };
+  }
+
+  const minutesUntilOpen = wrapsMidnight
+    ? firstMin - nowMinutes
+    : nowMinutes < firstMin
+      ? firstMin - nowMinutes
+      : 1440 - nowMinutes + firstMin;
+  const inDuration = formatDurationCompact(minutesUntilOpen);
+
+  return {
+    state: 'closed',
+    badgeLabel: 'Metro Closed',
+    headline: `Closed now · Next Metro at ${firstTrain12h} (in ${inDuration})`,
+    detail: `Service hours: ${firstTrain12h} – ${lastTrain12h} · Route shown is planned for morning departure.`,
+    countdownLabel: `Starts in ${inDuration}`,
+    firstTrainTime,
+    lastTrainTime,
+    firstTrain12h,
+    lastTrain12h,
+    currentClock12h,
+  };
+}

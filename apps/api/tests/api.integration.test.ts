@@ -14,7 +14,7 @@ import {
 import { VersionedDatasetPublisher } from '@metroai/transit-data-ingestion';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { buildApp } from '../src/app.js';
+import vercelHandler, { buildApp, restoreRewrittenUrl } from '../src/app.js';
 import { loadConfig } from '../src/config/env.js';
 import { GetAirQualityUseCase } from '../src/modules/air-quality/application/get-air-quality.use-case.js';
 import { CityAdapterRegistry } from '../src/providers/city-adapter.js';
@@ -674,5 +674,34 @@ describe('MetroAI API integration tests', () => {
     });
     expect(ok3).toBe(true);
     expect(gtfsFetchCount).toBe(1);
+  });
+
+  it('exports default Vercel handler, handles root 200 OK, and sets Edge CDN s-maxage headers', async () => {
+    expect(typeof vercelHandler).toBe('function');
+    expect(restoreRewrittenUrl('/api?__path=/')).toBe('/');
+    expect(restoreRewrittenUrl('/api?__path=/v1/cities/delhi-ncr/stations&limit=10')).toBe(
+      '/v1/cities/delhi-ncr/stations?limit=10',
+    );
+
+    const rootRes = await defaultApp.inject({ method: 'GET', url: '/' });
+    expect(rootRes.statusCode).toBe(200);
+
+    const citiesRes = await defaultApp.inject({ method: 'GET', url: '/v1/cities' });
+    expect(citiesRes.statusCode).toBe(200);
+    expect(citiesRes.headers['cache-control']).toContain('s-maxage=3600');
+
+    const stationsRes = await defaultApp.inject({
+      method: 'GET',
+      url: '/v1/cities/delhi-ncr/stations?limit=5',
+    });
+    expect(stationsRes.statusCode).toBe(200);
+    expect(stationsRes.headers['cache-control']).toContain('s-maxage=3600');
+
+    const nearbyRes = await defaultApp.inject({
+      method: 'GET',
+      url: '/v1/cities/delhi-ncr/stations/nearby?lat=28.6139&lng=77.209',
+    });
+    expect(nearbyRes.statusCode).toBe(200);
+    expect(nearbyRes.headers['cache-control']).toContain('s-maxage=300');
   });
 });

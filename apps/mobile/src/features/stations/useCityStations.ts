@@ -3,7 +3,7 @@ import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { useMemo } from 'react';
 import { createDefaultApiClient } from '../../services/api-client';
 
-const client = createDefaultApiClient(10_000);
+const client = createDefaultApiClient(18_000);
 const DIRECTORY_FETCH_LIMIT = 500;
 
 export async function fetchCityStationDirectory(cityCode: string): Promise<StationSummaryDto[]> {
@@ -59,7 +59,7 @@ export function useCityDirectory(cityCode: string, enabled: boolean = true) {
     staleTime: 10 * 60 * 1000,
     gcTime: 60 * 60 * 1000,
     placeholderData: keepPreviousData,
-    retry: 1,
+    retry: 2,
     queryFn: () => fetchCityStationDirectory(cityCode),
   });
 }

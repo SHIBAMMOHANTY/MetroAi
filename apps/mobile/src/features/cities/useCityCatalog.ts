@@ -8,7 +8,7 @@ import {
   type CityTileSpec,
 } from '../onboarding/city-catalog';
 
-const client = createDefaultApiClient(3000);
+const client = createDefaultApiClient(12_000);
 
 export async function fetchOperationalCities(): Promise<CitySummaryDto[]> {
   const res = await client.request('/v1/cities', ListCitiesResponseSchema);
@@ -28,7 +28,7 @@ export function useCityCatalog(): {
     staleTime: 60 * 60 * 1000,
     gcTime: 2 * 60 * 60 * 1000,
     placeholderData: keepPreviousData,
-    retry: 1,
+    retry: 2,
     queryFn: fetchOperationalCities,
   });
 

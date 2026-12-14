@@ -23,6 +23,7 @@ import {
 import { useCityCatalog } from '../../src/features/cities/useCityCatalog';
 import {
   computeCommuterProgress,
+  evaluateMetroServiceStatus,
   formatDistanceCompact,
   getGreetingKeyForHour,
 } from '../../src/features/journey/route-helpers';
@@ -114,6 +115,17 @@ export default function HomeScreen() {
   });
   const aqiData = aqiQuery.data;
   const aqiPalette = getAqiBadgeColors(aqiData?.band ?? 'unavailable');
+  const [clockBucket, setClockBucket] = useState(() => Math.floor(Date.now() / 60_000));
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setClockBucket(Math.floor(Date.now() / 60_000));
+    }, 60_000);
+    return () => clearInterval(timer);
+  }, []);
+  const homeMetroStatus = useMemo(
+    () => evaluateMetroServiceStatus({ now: new Date(clockBucket * 60_000) }),
+    [clockBucket],
+  );
 
   const loadCurrentLocation = async (requestIfNeeded: boolean) => {
     const detected = await detectCurrentMetroCity({ requestIfNeeded, cities });
@@ -323,6 +335,53 @@ export default function HomeScreen() {
                 <Text style={[typography.body, { color: colors.textSecondary, fontSize: 13.5 }]}>
                   {t('homeHeaderSubtitle')}
                 </Text>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => router.push('/(tabs)/plan')}
+                  style={[
+                    styles.homeServiceChip,
+                    {
+                      backgroundColor:
+                        homeMetroStatus.state === 'closed'
+                          ? colors.dangerBg
+                          : homeMetroStatus.state === 'closing_soon'
+                            ? '#FEF3C7'
+                            : colors.verifiedBg,
+                    },
+                  ]}
+                >
+                  <View
+                    style={[
+                      styles.homeServiceDot,
+                      {
+                        backgroundColor:
+                          homeMetroStatus.state === 'closed'
+                            ? '#DC2626'
+                            : homeMetroStatus.state === 'closing_soon'
+                              ? '#D97706'
+                              : '#16A34A',
+                      },
+                    ]}
+                  />
+                  <Text
+                    numberOfLines={1}
+                    style={[
+                      styles.homeServiceText,
+                      {
+                        color:
+                          homeMetroStatus.state === 'closed'
+                            ? colors.dangerText
+                            : homeMetroStatus.state === 'closing_soon'
+                              ? '#B45309'
+                              : colors.verifiedText,
+                      },
+                    ]}
+                  >
+                    {homeMetroStatus.state === 'closed'
+                      ? `Metro Closed · Starts ${homeMetroStatus.firstTrain12h} (${homeMetroStatus.countdownLabel.replace('Starts ', '')})`
+                      : `${homeMetroStatus.badgeLabel} · ${homeMetroStatus.countdownLabel}`}
+                  </Text>
+                </Pressable>
               </View>
 
               <Pressable
@@ -707,7 +766,9 @@ export default function HomeScreen() {
                   message={
                     query.error instanceof ApiClientError &&
                     (query.error.kind === 'offline' || query.error.kind === 'timeout')
-                      ? `Cannot reach MetroAI API at ${getDefaultApiBaseUrl()}. Check Wi-Fi or start the API server, then retry.`
+                      ? getDefaultApiBaseUrl().startsWith('https://')
+                        ? `Having trouble reaching MetroAI cloud (${getDefaultApiBaseUrl()}). Check internet connection and tap Retry.`
+                        : `Cannot reach MetroAI API at ${getDefaultApiBaseUrl()}. Check Wi-Fi or start the API server, then retry.`
                       : query.error.message
                   }
                   actionLabel="Retry"
@@ -839,9 +900,29 @@ const styles = StyleSheet.create({
   },
   heroGreetingBlock: {
     marginTop: 2,
-    marginBottom: 24,
-    maxWidth: '76%',
-    gap: 4,
+    marginBottom: 16,
+    maxWidth: '78%',
+    gap: 5,
+  },
+  homeServiceChip: {
+    alignSelf: 'flex-start',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: radii.pill,
+    marginTop: 2,
+  },
+  homeServiceDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+  },
+  homeServiceText: {
+    fontSize: 11,
+    fontWeight: '800',
+    flexShrink: 1,
   },
   utilityStripRow: {
     flexDirection: 'row',

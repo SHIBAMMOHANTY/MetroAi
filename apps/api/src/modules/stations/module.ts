@@ -77,6 +77,7 @@ export function registerStationsModule(
         ...(query.stepFreeOnly !== undefined ? { stepFreeOnly: query.stepFreeOnly } : {}),
       });
 
+      reply.header('Cache-Control', 'public, max-age=60, s-maxage=300, stale-while-revalidate=600');
       return sendSuccess(reply, request, stations);
     },
   );
@@ -106,7 +107,10 @@ export function registerStationsModule(
         })
         .slice(0, query.limit);
 
-      reply.header('Cache-Control', 'public, max-age=300, stale-while-revalidate=600');
+      reply.header(
+        'Cache-Control',
+        'public, max-age=300, s-maxage=3600, stale-while-revalidate=86400',
+      );
       return sendSuccess(reply, request, matches);
     },
   );
@@ -211,7 +215,7 @@ export function registerStationsModule(
         }
       }
 
-      reply.header('Cache-Control', 'public, max-age=60, stale-while-revalidate=120');
+      reply.header('Cache-Control', 'public, max-age=60, s-maxage=60, stale-while-revalidate=180');
       return sendSuccess(reply, request, {
         cityCode,
         stationId: station.stationId,

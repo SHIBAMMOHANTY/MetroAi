@@ -37,7 +37,7 @@ export function getDefaultApiBaseUrl(): string {
   return DEFAULT_PRODUCTION_API_URL;
 }
 
-export function createDefaultApiClient(timeoutMs = 12_000) {
+export function createDefaultApiClient(timeoutMs = 15_000) {
   return createApiClient({ resolveBaseUrl: getDefaultApiBaseUrl, timeoutMs });
 }
 
@@ -62,22 +62,29 @@ export interface ApiClientOptions {
   readonly resolveBaseUrl?: () => string;
   readonly timeoutMs?: number;
   readonly fetchImpl?: typeof fetch;
+  readonly getRetryCount?: number;
+}
+
+const inFlightGetRequests = new Map<string, Promise<unknown>>();
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 export function createApiClient(options: ApiClientOptions) {
-  const timeoutMs = options.timeoutMs ?? 12_000;
+  const timeoutMs = options.timeoutMs ?? 15_000;
   const fetchFn = options.fetchImpl ?? fetch;
+  const defaultGetRetries = options.getRetryCount ?? (options.fetchImpl ? 0 : 1);
 
-  async function request<T>(
+  async function executeSingleAttempt<T>(
+    activeBaseUrl: string,
     path: string,
     schema: z.ZodType<T, z.ZodTypeDef, unknown>,
     init?: RequestInit,
   ): Promise<T> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
-    const activeBaseUrl = (options.resolveBaseUrl?.() ?? options.baseUrl ?? 'http://127.0.0.1:3001')
-      .trim()
-      .replace(/\/+$/, '');
+    const isRemoteHttps = activeBaseUrl.startsWith('https://');
 
     try {
       const response = await fetchFn(`${activeBaseUrl}${path}`, {
@@ -126,16 +133,70 @@ export function createApiClient(options: ApiClientOptions) {
       if (err instanceof Error && err.name === 'AbortError') {
         throw new ApiClientError(
           'timeout',
-          `Request to ${activeBaseUrl} timed out. Check Wi-Fi connection.`,
+          isRemoteHttps
+            ? `Request to ${activeBaseUrl} timed out. Check mobile data/Wi-Fi and retry.`
+            : `Request to ${activeBaseUrl} timed out. Check Wi-Fi connection.`,
         );
       }
       throw new ApiClientError(
         'offline',
-        `Network unreachable (${activeBaseUrl}). Ensure API & phone share Wi-Fi.`,
+        isRemoteHttps
+          ? `Cannot reach ${activeBaseUrl}. Check internet connection and tap Retry.`
+          : `Network unreachable (${activeBaseUrl}). Ensure API & phone share Wi-Fi.`,
       );
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  async function request<T>(
+    path: string,
+    schema: z.ZodType<T, z.ZodTypeDef, unknown>,
+    init?: RequestInit,
+  ): Promise<T> {
+    const activeBaseUrl = (options.resolveBaseUrl?.() ?? options.baseUrl ?? 'http://127.0.0.1:3001')
+      .trim()
+      .replace(/\/+$/, '');
+    const method = (init?.method ?? 'GET').toUpperCase();
+    const isIdempotentGet = method === 'GET' && !init?.body;
+
+    const runWithTransientRetry = async (): Promise<T> => {
+      const maxAttempts = isIdempotentGet ? 1 + defaultGetRetries : 1;
+      let lastError: unknown;
+      for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+        try {
+          return await executeSingleAttempt(activeBaseUrl, path, schema, init);
+        } catch (err) {
+          lastError = err;
+          const isTransient =
+            err instanceof ApiClientError &&
+            (err.kind === 'offline' ||
+              err.kind === 'timeout' ||
+              (err.statusCode !== undefined && err.statusCode >= 500));
+          if (!isTransient || attempt + 1 >= maxAttempts) {
+            throw err;
+          }
+          await sleep(450 * (attempt + 1));
+        }
+      }
+      throw lastError;
+    };
+
+    if (!isIdempotentGet || options.fetchImpl) {
+      return runWithTransientRetry();
+    }
+
+    const dedupeKey = `${activeBaseUrl}${path}`;
+    const existing = inFlightGetRequests.get(dedupeKey) as Promise<T> | undefined;
+    if (existing) {
+      return existing;
+    }
+
+    const promise = runWithTransientRetry().finally(() => {
+      inFlightGetRequests.delete(dedupeKey);
+    });
+    inFlightGetRequests.set(dedupeKey, promise);
+    return promise;
   }
 
   return { request };

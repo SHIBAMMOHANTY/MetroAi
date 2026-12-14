@@ -5,6 +5,7 @@ import { getAqiBadgeColors } from '../src/features/air-quality/useCityAirQuality
 import {
   computeCommuterProgress,
   computeRouteStopStatuses,
+  evaluateMetroServiceStatus,
   formatDistanceCompact,
   formatSpeedKmh,
   formatStationSlugName,
@@ -1019,5 +1020,77 @@ describe('mobile services and state', () => {
     expect(useSessionStore.getState().hasCompletedOnboarding).toBe(true);
     expect(useSessionStore.getState().selectedCityCode).toBe('mumbai');
     expect(useSessionStore.getState().locale).toBe('hi');
+  });
+
+  it('evaluates live Metro running, closing-soon, and closed next-train countdown in city timezone', () => {
+    // 12:30 PM IST (07:00 UTC) -> running
+    const running = evaluateMetroServiceStatus({
+      firstTrainTime: '06:00',
+      lastTrainTime: '23:00',
+      now: new Date('2026-12-15T07:00:00.000Z'),
+      timeZone: 'Asia/Kolkata',
+    });
+    expect(running.state).toBe('running');
+    expect(running.badgeLabel).toBe('Metro Running');
+    expect(running.countdownLabel).toBe('Till 11:00 PM');
+
+    // 10:45 PM IST (17:15 UTC) -> closing soon
+    const closingSoon = evaluateMetroServiceStatus({
+      firstTrainTime: '06:00',
+      lastTrainTime: '23:00',
+      now: new Date('2026-12-15T17:15:00.000Z'),
+      timeZone: 'Asia/Kolkata',
+    });
+    expect(closingSoon.state).toBe('closing_soon');
+    expect(closingSoon.countdownLabel).toBe('Closes in 15m');
+
+    // 01:15 AM IST (prev day 19:45 UTC) -> closed, starts in 4h 45m
+    const closedNight = evaluateMetroServiceStatus({
+      firstTrainTime: '06:00',
+      lastTrainTime: '23:00',
+      now: new Date('2026-12-14T19:45:00.000Z'),
+      timeZone: 'Asia/Kolkata',
+    });
+    expect(closedNight.state).toBe('closed');
+    expect(closedNight.countdownLabel).toBe('Starts in 4h 45m');
+    expect(closedNight.headline).toContain('6:00 AM');
+
+    // Post-midnight wrap window (05:30–00:34 at 00:20 AM IST -> 18:50 UTC)
+    const midnightWrap = evaluateMetroServiceStatus({
+      firstTrainTime: '05:30',
+      lastTrainTime: '00:34',
+      now: new Date('2026-12-14T18:50:00.000Z'),
+      timeZone: 'Asia/Kolkata',
+    });
+    expect(midnightWrap.state).toBe('closing_soon');
+    expect(midnightWrap.countdownLabel).toBe('Closes in 14m');
+  });
+
+  it('retries transient GET failures smoothly before surfacing offline errors', async () => {
+    let calls = 0;
+    const flakyClient = createApiClient({
+      baseUrl: 'https://metro-api.vercel.app',
+      getRetryCount: 1,
+      fetchImpl: async () => {
+        calls += 1;
+        if (calls === 1) {
+          throw new TypeError('Network request failed');
+        }
+        return new Response(
+          JSON.stringify({
+            data: [],
+            meta: {
+              requestId: 'req-1',
+              timestamp: '2026-12-15T00:00:00.000Z',
+              apiVersion: 'v1',
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      },
+    });
+    const res = await flakyClient.request('/v1/cities', ListCitiesResponseSchema);
+    expect(calls).toBe(2);
+    expect(res.data).toEqual([]);
   });
 });

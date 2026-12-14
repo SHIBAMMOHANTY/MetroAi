@@ -9,7 +9,7 @@ import { z } from 'zod';
 import { createDefaultApiClient } from '../../services/api-client';
 import { AQI_COORD_BUCKET_STEP, bucketCoords } from '../../utils/geo';
 
-const client = createDefaultApiClient(2500);
+const client = createDefaultApiClient(8000);
 
 const OpenMeteoDirectSchema = z.object({
   current: z.object({
@@ -172,7 +172,7 @@ export function useCityAirQuality(params: {
     staleTime: 10 * 60 * 1000,
     gcTime: 30 * 60 * 1000,
     placeholderData: keepPreviousData,
-    retry: 1,
+    retry: 2,
     queryFn: () => fetchCityAirQuality(params.cityCode, effectivePoint),
   });
 }

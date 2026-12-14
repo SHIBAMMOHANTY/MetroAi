@@ -6,7 +6,7 @@ import {
 import { useMutation } from '@tanstack/react-query';
 import { createDefaultApiClient } from '../../services/api-client';
 
-const client = createDefaultApiClient(12_000);
+const client = createDefaultApiClient(18_000);
 
 export function usePlanJourney(cityCode: string) {
   return useMutation<JourneyPlanData, Error, JourneyPlanRequest>({

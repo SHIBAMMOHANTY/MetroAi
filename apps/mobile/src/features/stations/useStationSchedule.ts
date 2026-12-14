@@ -2,7 +2,7 @@ import { StationScheduleResponseSchema, type StationScheduleDataDto } from '@met
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { createDefaultApiClient } from '../../services/api-client';
 
-const client = createDefaultApiClient(6000);
+const client = createDefaultApiClient(15_000);
 
 export async function fetchStationSchedule(
   cityCode: string,
@@ -22,7 +22,7 @@ export function useStationSchedule(cityCode: string, stationId: string | null) {
     staleTime: 60 * 1000,
     gcTime: 10 * 60 * 1000,
     placeholderData: keepPreviousData,
-    retry: 1,
+    retry: 2,
     queryFn: async () => {
       if (!stationId) {
         throw new Error('No station selected');

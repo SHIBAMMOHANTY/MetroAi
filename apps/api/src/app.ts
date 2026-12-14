@@ -1,15 +1,17 @@
 import { VersionedDatasetPublisher } from '@metroai/transit-data-ingestion';
 import crypto from 'node:crypto';
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import cors from '@fastify/cors';
 import helmet from '@fastify/helmet';
 import rateLimit from '@fastify/rate-limit';
 import swagger from '@fastify/swagger';
 import Fastify, { type FastifyInstance } from 'fastify';
 import type { CacheClient } from './cache/redis.js';
+import { createCacheClient } from './cache/redis.js';
 import { registerErrorHandler } from './common/http.js';
 import { buildLoggerOptions } from './common/logger.js';
-import type { AppConfig } from './config/env.js';
-import type { DatabaseClient } from './database/pool.js';
+import { loadConfig, type AppConfig } from './config/env.js';
+import { createDatabaseClient, type DatabaseClient } from './database/pool.js';
 import { registerAirQualityModule } from './modules/air-quality/module.js';
 import { registerCitiesModule } from './modules/cities/module.js';
 import { registerDataHealthModule } from './modules/data-health/module.js';
@@ -125,10 +127,13 @@ export async function buildApp(deps: BuildAppDependencies): Promise<FastifyInsta
 
   if (deps.config.NODE_ENV !== 'test' && deps.config.ENABLE_GTFS_AUTO_SEED === 'true') {
     const publisher = new VersionedDatasetPublisher();
+    const gtfsRoutePattern =
+      /^\/v1\/cities\/[^/]+\/(?:stations|journeys|indoor-routes|data-health)(?:\/|$)/;
 
-    // Ensure requested city GTFS data is hydrated before handling route/station queries,
-    // which makes cold serverless functions (`bom1`) and initial requests fast and complete.
+    // Only hydrate GTFS data for routes that query station topology, routing, or dataset health.
     app.addHook('preHandler', async (request) => {
+      const path = request.url.split('?')[0] ?? '';
+      if (!gtfsRoutePattern.test(path)) return;
       const cityCode = (request.params as { cityCode?: unknown } | undefined)?.cityCode;
       if (typeof cityCode === 'string' && cityCode.length > 0) {
         await ensureCityGtfsBootstrapped({
@@ -150,4 +155,73 @@ export async function buildApp(deps: BuildAppDependencies): Promise<FastifyInsta
   });
 
   return app;
+}
+
+let serverlessAppPromise: Promise<FastifyInstance> | null = null;
+
+async function getServerlessApp(): Promise<FastifyInstance> {
+  if (!serverlessAppPromise) {
+    serverlessAppPromise = (async () => {
+      const config = loadConfig();
+      const db = createDatabaseClient(config);
+      const cache = createCacheClient(config);
+      const app = await buildApp({ config, db, cache });
+      await app.ready();
+      return app;
+    })().catch((err: unknown) => {
+      serverlessAppPromise = null;
+      throw err;
+    });
+  }
+  return serverlessAppPromise;
+}
+
+export function restoreRewrittenUrl(rawUrl: string | undefined): string {
+  const urlStr = rawUrl ?? '/';
+  if (!urlStr.startsWith('/api')) {
+    return urlStr;
+  }
+  const parsed = new URL(urlStr, 'http://localhost');
+  const rewrittenPath = parsed.searchParams.get('__path');
+  if (rewrittenPath === null) {
+    return urlStr;
+  }
+  parsed.searchParams.delete('__path');
+  const normalizedPath = rewrittenPath.startsWith('/') ? rewrittenPath : `/${rewrittenPath}`;
+  const remainingQuery = parsed.searchParams.toString();
+  return remainingQuery ? `${normalizedPath}?${remainingQuery}` : normalizedPath;
+}
+
+export default async function vercelHandler(
+  req: IncomingMessage,
+  res: ServerResponse,
+): Promise<void> {
+  try {
+    req.url = restoreRewrittenUrl(req.url);
+    const app = await getServerlessApp();
+    await new Promise<void>((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        resolve();
+      };
+      res.once('finish', done);
+      res.once('close', done);
+      app.server.emit('request', req, res);
+    });
+  } catch {
+    if (!res.headersSent) {
+      res.statusCode = 500;
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.end(
+        JSON.stringify({
+          error: {
+            code: 'INTERNAL_ERROR',
+            message: 'MetroAI API initialization failed.',
+          },
+        }),
+      );
+    }
+  }
 }

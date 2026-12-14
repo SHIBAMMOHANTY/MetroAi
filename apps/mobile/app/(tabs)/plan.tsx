@@ -12,11 +12,13 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { z } from 'zod';
 import { CoachCrowdStrip } from '../../src/components/CoachCrowdStrip';
 import { GlassCard } from '../../src/components/GlassCard';
+import { MetroOperatingStatusBanner } from '../../src/components/MetroOperatingStatusBanner';
 import { ProvenanceBadge } from '../../src/components/ProvenanceBadge';
 import { StateView } from '../../src/components/StateView';
 import { StationScheduleModal } from '../../src/components/StationScheduleModal';
 import { useCityCatalog } from '../../src/features/cities/useCityCatalog';
 import {
+  evaluateMetroServiceStatus,
   formatStationSlugName,
   getLineBadgeStyle,
   getRouteTotalStops,
@@ -395,6 +397,29 @@ export default function PlanJourneyScreen() {
   const activeOption =
     sortedOptions.find((o) => o.routeId === selectedRouteId) ?? sortedOptions[0] ?? null;
 
+  const [clockBucket, setClockBucket] = useState(() => Math.floor(Date.now() / 30_000));
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setClockBucket(Math.floor(Date.now() / 30_000));
+    }, 30_000);
+    return () => clearInterval(timer);
+  }, []);
+
+  const firstRouteMetroLeg = activeOption?.legs.find((leg) => leg.mode === 'metro');
+  const serviceStatus = useMemo(
+    () =>
+      evaluateMetroServiceStatus({
+        firstTrainTime: firstRouteMetroLeg?.operatingWindow?.firstTrainTime ?? '06:00',
+        lastTrainTime: firstRouteMetroLeg?.operatingWindow?.lastTrainTime ?? '23:00',
+        now: new Date(clockBucket * 30_000),
+      }),
+    [
+      clockBucket,
+      firstRouteMetroLeg?.operatingWindow?.firstTrainTime,
+      firstRouteMetroLeg?.operatingWindow?.lastTrainTime,
+    ],
+  );
+
   const openDetails = (option: JourneyOptionDto) => {
     isOpeningDetailsRef.current = true;
     selectRouteOption(option);
@@ -409,6 +434,10 @@ export default function PlanJourneyScreen() {
       (sum, leg) => sum + (typeof leg.distanceKm === 'number' ? leg.distanceKm : 0),
       0,
     );
+    const legStatus = evaluateMetroServiceStatus({
+      firstTrainTime: metroLegs[0]?.operatingWindow?.firstTrainTime ?? '06:00',
+      lastTrainTime: metroLegs[0]?.operatingWindow?.lastTrainTime ?? '23:00',
+    });
     const closesTime = metroLegs[0]?.operatingWindow?.lastTrainTime ?? null;
     const primaryCrowd = metroLegs[0]?.crowdSummary;
     const firstGuidance = metroLegs[0]?.coachGuidance;
@@ -479,8 +508,20 @@ export default function PlanJourneyScreen() {
                 {item.interchangeCount} {item.interchangeCount === 1 ? 'Change' : 'Changes'} ·{' '}
                 {totalStops} {totalStops === 1 ? 'Stop' : 'Stops'}
               </Text>
-              <Text style={[typography.caption, { color: colors.textSecondary }]}>
-                {closesTime ? `Closes ${closesTime}` : 'Fare: Operator feed N/A'}
+              <Text
+                style={[
+                  typography.caption,
+                  {
+                    color: legStatus.state === 'closed' ? colors.dangerText : colors.textSecondary,
+                    fontWeight: legStatus.state === 'closed' ? '700' : '400',
+                  },
+                ]}
+              >
+                {legStatus.state === 'closed'
+                  ? `Closed now · Next ${legStatus.firstTrain12h}`
+                  : closesTime
+                    ? `Closes ${legStatus.lastTrain12h}`
+                    : 'Fare: Operator feed N/A'}
               </Text>
             </View>
           </View>
@@ -910,6 +951,12 @@ export default function PlanJourneyScreen() {
             <Text style={styles.findBtnText}>Find Route</Text>
           </Pressable>
         </View>
+
+        <MetroOperatingStatusBanner
+          status={serviceStatus}
+          blurTarget={backdropRef}
+          compact={sortedOptions.length > 0}
+        />
 
         <FlatList
           data={sortedOptions}

@@ -3,7 +3,7 @@ import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { createDefaultApiClient } from '../../services/api-client';
 import { bucketCoord, NEARBY_COORD_BUCKET_STEP } from '../../utils/geo';
 
-const client = createDefaultApiClient(8000);
+const client = createDefaultApiClient(15_000);
 
 export interface UseNearbyStationsParams {
   readonly cityCode: string;
@@ -38,7 +38,7 @@ export function useNearbyStations(params: UseNearbyStationsParams) {
     gcTime: 15 * 60 * 1000,
     placeholderData: keepPreviousData,
     refetchInterval: params.refetchInterval ?? false,
-    retry: 1,
+    retry: 2,
     queryFn: async () => {
       if (bucketedLat === null || bucketedLng === null) {
         return [];

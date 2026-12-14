@@ -3,10 +3,11 @@ import type { StationSummaryDto } from '@metroai/contracts';
 import React from 'react';
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { getLineBadgeStyle } from '../features/journey/route-helpers';
+import { evaluateMetroServiceStatus, getLineBadgeStyle } from '../features/journey/route-helpers';
 import { useStationSchedule } from '../features/stations/useStationSchedule';
 import { useThemeColors } from '../theme/ThemeProvider';
 import { layout, radii, spacing, typography } from '../theme/tokens';
+import { MetroOperatingStatusBanner } from './MetroOperatingStatusBanner';
 import { ProvenanceBadge } from './ProvenanceBadge';
 import { StateView } from './StateView';
 import { StationGatesCard } from './StationGatesCard';
@@ -81,6 +82,13 @@ export function StationScheduleModal({
                 />
               ) : scheduleQuery.data ? (
                 <>
+                  <MetroOperatingStatusBanner
+                    status={evaluateMetroServiceStatus({
+                      firstTrainTime: scheduleQuery.data.platforms[0]?.firstTrainTime ?? '06:00',
+                      lastTrainTime: scheduleQuery.data.platforms[0]?.lastTrainTime ?? '23:00',
+                    })}
+                  />
+
                   <View style={styles.provRow}>
                     <ProvenanceBadge provenance={scheduleQuery.data.provenance} />
                     <Text style={[typography.caption, { color: colors.textSecondary, flex: 1 }]}>

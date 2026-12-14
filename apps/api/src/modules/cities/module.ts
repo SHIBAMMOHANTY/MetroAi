@@ -27,7 +27,10 @@ export function registerCitiesModule(app: FastifyInstance, registry: CityAdapter
       const cities = useCase.execute({
         includeUpcoming: query.includeUpcoming ?? false,
       });
-      reply.header('Cache-Control', 'public, max-age=300, stale-while-revalidate=600');
+      reply.header(
+        'Cache-Control',
+        'public, max-age=300, s-maxage=3600, stale-while-revalidate=86400',
+      );
       return sendSuccess(reply, request, cities);
     },
   );

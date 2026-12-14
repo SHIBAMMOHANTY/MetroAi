@@ -5,7 +5,7 @@ import {
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { createDefaultApiClient } from '../../services/api-client';
 
-const client = createDefaultApiClient(8000);
+const client = createDefaultApiClient(15_000);
 
 export async function fetchTicketingCapabilities(
   cityCode: string,
@@ -24,7 +24,7 @@ export function useTicketingCapabilities(cityCode: string) {
     staleTime: 15 * 60 * 1000,
     gcTime: 60 * 60 * 1000,
     placeholderData: keepPreviousData,
-    retry: 1,
+    retry: 2,
     queryFn: () => fetchTicketingCapabilities(cityCode),
   });
 }

@@ -6,9 +6,13 @@ import React, { useEffect, useMemo, useRef, type ComponentRef } from 'react';
 import { Pressable, ScrollView, Share, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { GlassCard } from '../src/components/GlassCard';
+import { MetroOperatingStatusBanner } from '../src/components/MetroOperatingStatusBanner';
 import { RouteTimelineView } from '../src/components/RouteTimelineView';
 import { StateView } from '../src/components/StateView';
-import { matchLiveJourneyProgress } from '../src/features/journey/route-helpers';
+import {
+  evaluateMetroServiceStatus,
+  matchLiveJourneyProgress,
+} from '../src/features/journey/route-helpers';
 import { PrimaryPillButton } from '../src/features/onboarding/OnboardingChrome';
 import { useResponsiveLayout } from '../src/hooks/useResponsiveLayout';
 import { useTranslation } from '../src/hooks/useTranslation';
@@ -103,6 +107,18 @@ export default function RouteDetailsScreen() {
     ? savedRoutes.some((r) => r.routeId === selectedRouteOption.routeId)
     : false;
 
+  const firstMetroWindow = selectedRouteOption?.legs.find(
+    (leg) => leg.mode === 'metro',
+  )?.operatingWindow;
+  const routeServiceStatus = useMemo(
+    () =>
+      evaluateMetroServiceStatus({
+        firstTrainTime: firstMetroWindow?.firstTrainTime ?? '06:00',
+        lastTrainTime: firstMetroWindow?.lastTrainTime ?? '23:00',
+      }),
+    [firstMetroWindow?.firstTrainTime, firstMetroWindow?.lastTrainTime],
+  );
+
   const handleShare = async () => {
     if (!selectedRouteOption) return;
     const first = selectedRouteOption.legs[0];
@@ -165,6 +181,14 @@ export default function RouteDetailsScreen() {
               contentContainerStyle={styles.scrollContent}
               showsVerticalScrollIndicator={false}
             >
+              <View style={{ marginBottom: spacing.sm }}>
+                <MetroOperatingStatusBanner
+                  status={routeServiceStatus}
+                  blurTarget={backdropRef}
+                  compact={routeServiceStatus.state === 'running'}
+                />
+              </View>
+
               <GlassCard blurTarget={backdropRef} contentStyle={styles.positionStatusCard}>
                 <View style={styles.positionRow}>
                   <View style={styles.positionTextCol}>
