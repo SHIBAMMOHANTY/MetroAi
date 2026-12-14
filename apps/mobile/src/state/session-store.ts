@@ -10,6 +10,9 @@ import { z } from 'zod';
 import type { InterchangeGuideTarget } from '../features/indoor/shortest-path-map';
 import {
   expoSecureStorageAdapter,
+  restoreActiveAuthSession,
+  setAuthSessionActive,
+  signOutAuthSession,
   type PublicUserProfile,
   type SecureStorageAdapter,
 } from '../services/auth-service';
@@ -81,6 +84,7 @@ interface SessionUiState {
   readonly routesPlannedCount: number;
   readonly journeysStartedCount: number;
   readonly authUser: PublicUserProfile | null;
+  readonly authLockPending: boolean;
   readonly lastKnownCoords: CachedCoordsState | null;
   readonly interchangeGuideTarget: InterchangeGuideTarget | null;
   readonly voiceGuidanceEnabled: boolean;
@@ -111,6 +115,8 @@ interface SessionUiState {
   stopJourney(): void;
   toggleSavedRoute(option: JourneyOptionDto): void;
   setAuthUser(user: PublicUserProfile | null): void;
+  unlockAuthSession(): void;
+  signOut(): Promise<void>;
   completeOnboarding(choices?: Partial<OnboardingConsentChoices>): void;
   resetOnboarding(): void;
 }
@@ -141,6 +147,7 @@ export const useSessionStore = create<SessionUiState>((set) => ({
   routesPlannedCount: 0,
   journeysStartedCount: 0,
   authUser: null,
+  authLockPending: false,
   lastKnownCoords: null,
   interchangeGuideTarget: null,
   voiceGuidanceEnabled: true,
@@ -148,13 +155,24 @@ export const useSessionStore = create<SessionUiState>((set) => ({
   hasHydratedPreferences: false,
   hydratePreferences: async (storage = expoSecureStorageAdapter) => {
     try {
-      const raw = await storage.getItem(PREFS_STORAGE_KEY);
+      const [raw, restoredAuth] = await Promise.all([
+        storage.getItem(PREFS_STORAGE_KEY),
+        restoreActiveAuthSession(storage),
+      ]);
+      const authPatch =
+        restoredAuth.signedIn && restoredAuth.profile
+          ? {
+              authUser: restoredAuth.profile,
+              authLockPending: restoredAuth.requiresBiometricUnlock,
+            }
+          : {};
       if (raw) {
         const parsedJson: unknown = JSON.parse(raw);
         const parsed = PersistedPreferencesSchema.safeParse(parsedJson);
         if (parsed.success) {
           const data = parsed.data;
           set((state) => ({
+            ...authPatch,
             hasCompletedOnboarding: data.hasCompletedOnboarding ?? state.hasCompletedOnboarding,
             selectedCityCode: data.selectedCityCode ?? state.selectedCityCode,
             hasManualCitySelection: data.hasManualCitySelection ?? state.hasManualCitySelection,
@@ -169,6 +187,10 @@ export const useSessionStore = create<SessionUiState>((set) => ({
           }));
           return;
         }
+      }
+      if (Object.keys(authPatch).length > 0) {
+        set({ ...authPatch, hasHydratedPreferences: true });
+        return;
       }
     } catch {
       // Ignore corrupt persisted preference payloads and continue with defaults.
@@ -262,7 +284,15 @@ export const useSessionStore = create<SessionUiState>((set) => ({
         savedRoutes: [option, ...state.savedRoutes].slice(0, 10),
       };
     }),
-  setAuthUser: (authUser) => set({ authUser }),
+  setAuthUser: (authUser) => {
+    set({ authUser, authLockPending: false });
+    void setAuthSessionActive(authUser !== null);
+  },
+  unlockAuthSession: () => set({ authLockPending: false }),
+  signOut: async () => {
+    await signOutAuthSession();
+    set({ authUser: null, authLockPending: false });
+  },
   completeOnboarding: (choices) => {
     set((state) => ({
       hasCompletedOnboarding: true,

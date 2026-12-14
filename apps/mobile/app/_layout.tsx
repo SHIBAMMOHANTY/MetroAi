@@ -10,6 +10,7 @@ import React, { useEffect, useState } from 'react';
 import { Pressable, StatusBar, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { AnimatedSplashOverlay } from '../src/components/AnimatedSplashOverlay';
+import { BiometricAppLockOverlay } from '../src/components/BiometricAppLockOverlay';
 import { GlobalInterchangeNavigator } from '../src/components/GlobalInterchangeNavigator';
 import { OtaUpdateOverlay } from '../src/components/OtaUpdateOverlay';
 import { useAppPrefetch } from '../src/hooks/useAppPrefetch';
@@ -63,6 +64,7 @@ function ThemedRootContent({
       </Stack>
       <PrefetchController />
       <GlobalInterchangeNavigator />
+      <BiometricAppLockOverlay enabled={splashDone} />
       <OtaUpdateOverlay />
       {!splashDone ? <AnimatedSplashOverlay onFinish={onSplashFinish} /> : null}
     </View>

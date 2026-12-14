@@ -77,6 +77,7 @@ export default function ProfileAndSafetyScreen() {
   const { cities } = useCityCatalog();
   const authUser = useSessionStore((s) => s.authUser);
   const setAuthUser = useSessionStore((s) => s.setAuthUser);
+  const signOut = useSessionStore((s) => s.signOut);
   const selectedCityCode = useSessionStore((s) => s.selectedCityCode);
   const savedRoutes = useSessionStore((s) => s.savedRoutes);
   const selectRouteOption = useSessionStore((s) => s.selectRouteOption);
@@ -238,7 +239,7 @@ export default function ProfileAndSafetyScreen() {
               {authUser ? (
                 <Pressable
                   accessibilityRole="button"
-                  onPress={() => setAuthUser(null)}
+                  onPress={() => void signOut()}
                   style={[styles.logoutChip, { backgroundColor: colors.dangerBg }]}
                 >
                   <Text

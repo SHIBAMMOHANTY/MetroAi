@@ -21,6 +21,7 @@ import {
   loginWithCredentials,
   registerCommuterProfile,
   setProfileBiometricsEnabled,
+  signOutAuthSession,
   type BiometricAuthAdapter,
   type SecureStorageAdapter,
 } from '../src/services/auth-service';
@@ -1145,5 +1146,69 @@ describe('mobile services and state', () => {
       limit: 10,
     });
     expect(strictResults.map((s) => s.stationId)).toEqual(['delhi-ncr:rajiv-chowk']);
+  });
+
+  it('persists signed-in account across restarts and locks behind Face/Fingerprint until unlocked', async () => {
+    const storeMap = new Map<string, string>();
+    const storage: SecureStorageAdapter = {
+      async getItem(key) {
+        return storeMap.get(key) ?? null;
+      },
+      async setItem(key, value) {
+        storeMap.set(key, value);
+      },
+      async deleteItem(key) {
+        storeMap.delete(key);
+      },
+    };
+    const biometrics: BiometricAuthAdapter = {
+      async hasHardware() {
+        return true;
+      },
+      async isEnrolled() {
+        return true;
+      },
+      async supportedTypes() {
+        return [1, 2];
+      },
+      async authenticate() {
+        return { success: true };
+      },
+    };
+
+    const profile = await registerCommuterProfile(
+      {
+        fullName: 'Shibam Mohanty',
+        contact: '9876543210',
+        password: 'pin1234',
+        enableBiometrics: true,
+      },
+      { storage, biometrics },
+    );
+    expect(profile.biometricEnabled).toBe(true);
+
+    // Simulate cold restart where Zustand store resets to initial state
+    useSessionStore.setState({
+      authUser: null,
+      authLockPending: false,
+      hasHydratedPreferences: false,
+    });
+    await useSessionStore.getState().hydratePreferences(storage);
+    expect(useSessionStore.getState().authUser?.fullName).toBe('Shibam Mohanty');
+    expect(useSessionStore.getState().authLockPending).toBe(true);
+
+    useSessionStore.getState().unlockAuthSession();
+    expect(useSessionStore.getState().authLockPending).toBe(false);
+
+    // Explicit sign-out clears active session across subsequent restarts
+    await signOutAuthSession(storage);
+    useSessionStore.setState({
+      authUser: null,
+      authLockPending: false,
+      hasHydratedPreferences: false,
+    });
+    await useSessionStore.getState().hydratePreferences(storage);
+    expect(useSessionStore.getState().authUser).toBeNull();
+    expect(useSessionStore.getState().authLockPending).toBe(false);
   });
 });

@@ -41,6 +41,7 @@ export interface BiometricAuthAdapter {
 }
 
 const STORAGE_KEY = 'metroai_auth_account_v1';
+const SESSION_ACTIVE_KEY = 'metroai_auth_session_active_v1';
 const memoryFallbackStore = new Map<string, string>();
 
 // Exponential FNV-1a mix to avoid storing raw secrets in device store cleanly without node:crypto.
@@ -261,6 +262,47 @@ export async function getSavedProfileSummary(
   return rec ? toPublicProfile(rec) : null;
 }
 
+export async function setAuthSessionActive(
+  active: boolean,
+  storage: SecureStorageAdapter = expoSecureStorageAdapter,
+): Promise<void> {
+  if (active) {
+    await storage.setItem(SESSION_ACTIVE_KEY, '1');
+  } else {
+    await storage.deleteItem(SESSION_ACTIVE_KEY);
+  }
+}
+
+export async function isAuthSessionActive(
+  storage: SecureStorageAdapter = expoSecureStorageAdapter,
+): Promise<boolean> {
+  return (await storage.getItem(SESSION_ACTIVE_KEY)) === '1';
+}
+
+export async function restoreActiveAuthSession(
+  storage: SecureStorageAdapter = expoSecureStorageAdapter,
+): Promise<{
+  readonly signedIn: boolean;
+  readonly profile: PublicUserProfile | null;
+  readonly requiresBiometricUnlock: boolean;
+}> {
+  const [active, stored] = await Promise.all([isAuthSessionActive(storage), readRecord(storage)]);
+  if (!active || !stored) {
+    return { signedIn: false, profile: null, requiresBiometricUnlock: false };
+  }
+  return {
+    signedIn: true,
+    profile: toPublicProfile(stored),
+    requiresBiometricUnlock: stored.biometricEnabled,
+  };
+}
+
+export async function signOutAuthSession(
+  storage: SecureStorageAdapter = expoSecureStorageAdapter,
+): Promise<void> {
+  await storage.deleteItem(SESSION_ACTIVE_KEY);
+}
+
 export async function registerCommuterProfile(
   params: {
     readonly fullName: string;
@@ -299,6 +341,7 @@ export async function registerCommuterProfile(
   };
 
   await storage.setItem(STORAGE_KEY, JSON.stringify(record));
+  await setAuthSessionActive(true, storage);
   return toPublicProfile(record);
 }
 
@@ -330,6 +373,7 @@ export async function loginWithCredentials(
     return { ok: false, message: 'Invalid contact or PIN/password.' };
   }
 
+  await setAuthSessionActive(true, storage);
   return { ok: true, profile: toPublicProfile(stored) };
 }
 
@@ -366,6 +410,7 @@ export async function loginWithBiometrics(
     return { ok: false, message: res.error ?? 'Biometric verification failed.' };
   }
 
+  await setAuthSessionActive(true, storage);
   return { ok: true, profile: toPublicProfile(stored) };
 }
 
@@ -408,5 +453,5 @@ export async function setProfileBiometricsEnabled(
 export async function clearStoredAuthAccount(
   storage: SecureStorageAdapter = expoSecureStorageAdapter,
 ): Promise<void> {
-  await storage.deleteItem(STORAGE_KEY);
+  await Promise.all([storage.deleteItem(STORAGE_KEY), storage.deleteItem(SESSION_ACTIVE_KEY)]);
 }
