@@ -10,7 +10,7 @@ import { z } from 'zod';
 import type { CityAdapterRegistry, TransitSegment } from './city-adapter.js';
 import { StaticCityTransitAdapter } from './static-city-adapter.js';
 
-const FeedSegmentSchema = z.object({
+const FeedSegmentSchema: z.ZodType<TransitSegment> = z.object({
   lineId: z.string().min(1).max(80),
   fromStationId: z.string().min(1).max(80),
   toStationId: z.string().min(1).max(80),
