@@ -1093,4 +1093,57 @@ describe('mobile services and state', () => {
     expect(calls).toBe(2);
     expect(res.data).toEqual([]);
   });
+
+  it('gracefully shows stations when GTFS lacks stepFreeAccess metadata', () => {
+    const gtfsWithoutWheelchair = [
+      {
+        stationId: 'delhi-ncr:dashrath-puri',
+        cityCode: 'delhi-ncr',
+        name: 'Dashrath Puri',
+        lineIds: ['delhi-ncr:magenta'],
+        location: { lat: 28.6045, lng: 77.081 },
+        stepFreeAccess: false,
+        hasLifts: false,
+        hasTactilePaving: false,
+        datasetVersion: 'open-gtfs-2026.12',
+      },
+      {
+        stationId: 'delhi-ncr:dabri-mor',
+        cityCode: 'delhi-ncr',
+        name: 'Dabri Mor',
+        lineIds: ['delhi-ncr:magenta'],
+        location: { lat: 28.612, lng: 77.084 },
+        stepFreeAccess: false,
+        hasLifts: false,
+        hasTactilePaving: false,
+        datasetVersion: 'open-gtfs-2026.12',
+      },
+    ];
+
+    const fallbackResults = filterStationsLocally(gtfsWithoutWheelchair, {
+      stepFreeOnly: true,
+      limit: 10,
+    });
+    expect(fallbackResults.length).toBe(2);
+
+    const mixedWithVerified = [
+      ...gtfsWithoutWheelchair,
+      {
+        stationId: 'delhi-ncr:rajiv-chowk',
+        cityCode: 'delhi-ncr',
+        name: 'Rajiv Chowk',
+        lineIds: ['delhi-ncr:blue'],
+        location: { lat: 28.6328, lng: 77.2197 },
+        stepFreeAccess: true,
+        hasLifts: true,
+        hasTactilePaving: true,
+        datasetVersion: 'open-gtfs-2026.12',
+      },
+    ];
+    const strictResults = filterStationsLocally(mixedWithVerified, {
+      stepFreeOnly: true,
+      limit: 10,
+    });
+    expect(strictResults.map((s) => s.stationId)).toEqual(['delhi-ncr:rajiv-chowk']);
+  });
 });

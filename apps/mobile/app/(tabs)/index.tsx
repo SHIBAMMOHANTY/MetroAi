@@ -780,8 +780,10 @@ export default function HomeScreen() {
                 <StateView
                   transparent
                   kind="empty"
-                  title={t('emptyCityDatasetTitle')}
-                  message={`${cityLabel}: ${t('emptyCityDatasetBody')}`}
+                  title="No stations within 10 km"
+                  message={`Your GPS is currently outside 10 km of ${cityLabel} metro stops. Tap Plan below to browse all stations.`}
+                  actionLabel="Plan Metro Journey"
+                  onAction={() => router.push('/(tabs)/plan')}
                 />
               </GlassCard>
             )

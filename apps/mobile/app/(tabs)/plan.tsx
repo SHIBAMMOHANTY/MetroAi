@@ -108,11 +108,16 @@ export default function PlanJourneyScreen() {
   const { cities } = useCityCatalog();
   const activeCityName = cities.find((c) => c.cityCode === cityCode)?.displayName ?? cityCode;
   const directoryQuery = useCityDirectory(cityCode, true);
+  const hasVerifiedStepFreeStations = useMemo(
+    () => (directoryQuery.data ?? []).some((st) => st.stepFreeAccess),
+    [directoryQuery.data],
+  );
+  const effectiveRequireStepFree = requireStepFree && hasVerifiedStepFreeStations;
 
   const stationsQuery = useCityStations({
     cityCode,
     query: suggestionQuery,
-    stepFreeOnly: requireStepFree,
+    stepFreeOnly: effectiveRequireStepFree,
     enabled: true,
   });
 
@@ -122,9 +127,9 @@ export default function PlanJourneyScreen() {
       suggestionQuery,
       cityCode,
       directoryQuery.data ?? [],
-      requireStepFree,
+      effectiveRequireStepFree,
     );
-  }, [activeField, suggestionQuery, cityCode, directoryQuery.data, requireStepFree]);
+  }, [activeField, suggestionQuery, cityCode, directoryQuery.data, effectiveRequireStepFree]);
 
   // Trigger bounded OSM Nominatim lookup only when query looks like a place and has no direct station/curated match
   useEffect(() => {
@@ -149,7 +154,7 @@ export default function PlanJourneyScreen() {
         cityCode,
         cityDisplayName: activeCityName,
         stations: directoryQuery.data ?? [],
-        stepFreeOnly: requireStepFree,
+        stepFreeOnly: effectiveRequireStepFree,
       }).then((res) => {
         if (!cancelled) {
           setOsmLandmark(res);
@@ -170,7 +175,7 @@ export default function PlanJourneyScreen() {
     directoryQuery.data,
     cityCode,
     activeCityName,
-    requireStepFree,
+    effectiveRequireStepFree,
   ]);
 
   const activeLandmark = curatedLandmark ?? osmLandmark;
@@ -179,7 +184,7 @@ export default function PlanJourneyScreen() {
     cityCode,
     lat: gpsCoords?.lat ?? null,
     lng: gpsCoords?.lng ?? null,
-    stepFreeOnly: requireStepFree,
+    stepFreeOnly: effectiveRequireStepFree,
   });
 
   const {
@@ -275,7 +280,7 @@ export default function PlanJourneyScreen() {
     planMutation.mutate({
       fromStationId: values.fromStationId,
       toStationId: values.toStationId,
-      requireStepFree,
+      requireStepFree: effectiveRequireStepFree,
       userConfirmedLocation: confirmed,
     });
   };

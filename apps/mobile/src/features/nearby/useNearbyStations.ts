@@ -20,7 +20,7 @@ export function useNearbyStations(params: UseNearbyStationsParams) {
     params.lat !== null ? bucketCoord(params.lat, NEARBY_COORD_BUCKET_STEP) : null;
   const bucketedLng =
     params.lng !== null ? bucketCoord(params.lng, NEARBY_COORD_BUCKET_STEP) : null;
-  const radiusMeters = params.radiusMeters ?? 2500;
+  const radiusMeters = params.radiusMeters ?? 6000;
   const limit = params.limit ?? 10;
 
   return useQuery<NearbyStationResultDto[]>({
@@ -43,21 +43,49 @@ export function useNearbyStations(params: UseNearbyStationsParams) {
       if (bucketedLat === null || bucketedLng === null) {
         return [];
       }
-      const search = new URLSearchParams({
-        lat: String(bucketedLat),
-        lng: String(bucketedLng),
-        radiusMeters: String(radiusMeters),
-        limit: String(limit),
+
+      const fetchNearby = async (opts: {
+        readonly radius: number;
+        readonly stepFree: boolean;
+      }): Promise<NearbyStationResultDto[]> => {
+        const search = new URLSearchParams({
+          lat: String(bucketedLat),
+          lng: String(bucketedLng),
+          radiusMeters: String(opts.radius),
+          limit: String(limit),
+        });
+        if (opts.stepFree) {
+          search.set('stepFreeOnly', 'true');
+        }
+        const response = await client.request(
+          `/v1/cities/${encodeURIComponent(params.cityCode)}/stations/nearby?${search.toString()}`,
+          NearbyStationsResponseSchema,
+        );
+        return response.data;
+      };
+
+      const initial = await fetchNearby({
+        radius: radiusMeters,
+        stepFree: Boolean(params.stepFreeOnly),
       });
-      if (params.stepFreeOnly) {
-        search.set('stepFreeOnly', 'true');
+      if (initial.length > 0) {
+        return initial;
       }
 
-      const response = await client.request(
-        `/v1/cities/${encodeURIComponent(params.cityCode)}/stations/nearby?${search.toString()}`,
-        NearbyStationsResponseSchema,
-      );
-      return response.data;
+      // Public GTFS feeds (e.g. Delhi NCR, Mumbai) often omit wheelchair_boarding metadata.
+      // Fall back to all nearby stations and widen radius up to 10 km before returning empty.
+      if (params.stepFreeOnly) {
+        const allNearby = await fetchNearby({ radius: radiusMeters, stepFree: false });
+        if (allNearby.length > 0) {
+          return allNearby;
+        }
+      }
+
+      if (radiusMeters < 10_000) {
+        return fetchNearby({ radius: 10_000, stepFree: false });
+      }
+
+      return [];
     },
   });
 }

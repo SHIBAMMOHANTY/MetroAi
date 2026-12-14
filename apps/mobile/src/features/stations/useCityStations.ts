@@ -27,10 +27,12 @@ export function filterStationsLocally(
 ): StationSummaryDto[] {
   const trimmed = (options.query ?? '').trim().toLowerCase();
   const limit = options.limit ?? 20;
+  const hasVerifiedStepFree = stations.some((st) => st.stepFreeAccess);
+  const enforceStepFree = Boolean(options.stepFreeOnly) && hasVerifiedStepFree;
   const results: StationSummaryDto[] = [];
 
   for (const station of stations) {
-    if (options.stepFreeOnly && !station.stepFreeAccess) {
+    if (enforceStepFree && !station.stepFreeAccess) {
       continue;
     }
     if (trimmed.length > 0) {

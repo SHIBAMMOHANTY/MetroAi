@@ -19,7 +19,7 @@ import {
 import { useSessionStore } from '../state/session-store';
 import { radii, spacing } from '../theme/tokens';
 
-const MIN_CHECK_INTERVAL_MS = 10 * 60 * 1000;
+const MIN_CHECK_INTERVAL_MS = 90 * 1000;
 
 /**
  * Automatically checks Expo OTA updates on app launch and foreground resume.
